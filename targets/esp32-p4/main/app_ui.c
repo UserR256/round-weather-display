@@ -2541,7 +2541,7 @@ static void apply_status_night_state(bool active)
 }
 
 #if !LV_USE_COLOR_FILTER
-#error "Night shift needs CONFIG_LV_USE_COLOR_FILTER=y (in sdkconfig.defaults). An older local sdkconfig keeps it off: delete targets/esp32-p4/sdkconfig once and build again."
+#error "Night shift needs LVGL's colour filter: LV_USE_COLOR_FILTER=1 is set in targets/esp32-p4/CMakeLists.txt."
 #endif
 
 /* The settings menu has dozens of hand-coloured parts plus the keyboard's
