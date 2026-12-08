@@ -147,6 +147,7 @@ static cJSON *settings_to_json(const device_config_t *c) {
   cJSON_AddBoolToObject(json, "nightShift", c->night_shift_enabled);
   cJSON_AddStringToObject(json, "nightShiftStart", c->night_shift_start);
   cJSON_AddStringToObject(json, "nightShiftEnd", c->night_shift_end);
+  cJSON_AddStringToObject(json, "nightShiftMode", c->night_shift_mode);
   cJSON_AddNumberToObject(json, "nightBrightness", c->night_brightness);
   cJSON_AddStringToObject(json, "location", c->location);
   cJSON_AddBoolToObject(json, "locationReady", c->location_ready);
@@ -182,6 +183,7 @@ static esp_err_t settings_post_handler(httpd_req_t *req) {
   static const char *const FACES[] = { "digital", "analog", NULL };
   static const char *const TIME_FORMATS[] = { "12", "24", NULL };
   static const char *const UNITS[] = { "metric", "imperial", NULL };
+  static const char *const NIGHT_MODES[] = { "times", "sun", NULL };
 
   device_config_t *next = malloc(sizeof(*next));
   if (next == NULL) { cJSON_Delete(body); return send_error(req, "500 Internal Server Error", "Out of memory"); }
@@ -213,6 +215,7 @@ static esp_err_t settings_post_handler(httpd_req_t *req) {
     snprintf(error, sizeof(error), "Night shift: use HH:MM");
     goto invalid;
   }
+  TAKE(take_choice(body, "nightShiftMode", next->night_shift_mode, sizeof(next->night_shift_mode), NIGHT_MODES), "Night shift schedule");
   TAKE(take_string(body, "location", location_query, sizeof(location_query), true, &location_given), "Location");
 
   item = cJSON_GetObjectItemCaseSensitive(body, "leadingZero");
