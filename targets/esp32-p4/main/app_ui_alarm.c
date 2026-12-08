@@ -257,13 +257,14 @@ static void volume_arc_event_cb(lv_event_t *e) {
 
 void volume_arc_set_night(lv_obj_t *arc, bool night) {
   if (arc == NULL) return;
-  /* Same hues as the digital ring in tools/render_screen_stage_svg.py. */
-  const lv_color_t track = night ? lv_color_hex(0xa55656) : lv_color_hex(0x59beff);
-  const lv_color_t fill  = night ? lv_color_hex(0xc87878) : lv_color_hex(0x8fd4ff);
+  /* Same hues as the digital ring in tools/render_screen_stage_svg.py;
+   * night is blue-free amber. */
+  const lv_color_t track = night ? lv_color_hex(0xa53200) : lv_color_hex(0x59beff);
+  const lv_color_t fill  = night ? lv_color_hex(0xc83c00) : lv_color_hex(0x8fd4ff);
   lv_obj_set_style_arc_color(arc, track, LV_PART_MAIN);
   lv_obj_set_style_arc_opa(arc, night ? LV_OPA_40 : LV_OPA_50, LV_PART_MAIN);
   lv_obj_set_style_arc_color(arc, fill, LV_PART_INDICATOR);
-  lv_obj_set_style_bg_color(arc, night ? lv_color_hex(0xe0a0a0) : lv_color_hex(0xd8f0ff), LV_PART_KNOB);
+  lv_obj_set_style_bg_color(arc, night ? lv_color_hex(0xe04300) : lv_color_hex(0xd8f0ff), LV_PART_KNOB);
 }
 
 lv_obj_t *create_volume_arc(lv_obj_t *parent) {

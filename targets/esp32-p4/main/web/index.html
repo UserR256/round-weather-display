@@ -584,6 +584,11 @@
             <input id="set-night-end" type="time" />
           </label>
         </div>
+        <label class="field" id="set-night-brightness-field">
+          <span>Brightness at night <span id="set-night-brightness-value"></span></span>
+          <input id="set-night-brightness" type="range" min="0" max="100" step="1" />
+        </label>
+        <p class="field-hint">At night the screen turns amber (no blue light) and the backlight drops to this level. 0 turns it off; touching the screen lights it up for a few seconds.</p>
 
         <h3>House messages</h3>
         <div class="setting-row">
@@ -1257,6 +1262,7 @@
         nightShift: document.getElementById('set-night-shift').checked,
         nightShiftStart: document.getElementById('set-night-start').value,
         nightShiftEnd: document.getElementById('set-night-end').value,
+        nightBrightness: Number(document.getElementById('set-night-brightness').value),
         messageSharing: segmentedValue(settingGroup('messageSharing')),
         deviceId: document.getElementById('set-device-id').value.trim()
       };
@@ -1273,6 +1279,7 @@
       document.getElementById('set-night-shift').checked = !!data.nightShift;
       document.getElementById('set-night-start').value = data.nightShiftStart || '22:00';
       document.getElementById('set-night-end').value = data.nightShiftEnd || '06:00';
+      document.getElementById('set-night-brightness').value = data.nightBrightness != null ? data.nightBrightness : 10;
       setSegmentedValue(settingGroup('messageSharing'), data.messageSharing);
       document.getElementById('set-device-id').value = data.deviceId || '';
       document.getElementById('set-wifi-ssid').textContent = data.wifiSsid || 'Not set up';
@@ -1301,6 +1308,8 @@
       var form = readSettingsForm();
       document.getElementById('set-leading-zero-row').hidden = form.timeFormat !== '12';
       document.getElementById('set-night-times').style.opacity = form.nightShift ? '1' : '0.45';
+      document.getElementById('set-night-brightness-field').style.opacity = form.nightShift ? '1' : '0.45';
+      document.getElementById('set-night-brightness-value').textContent = '(' + form.nightBrightness + '%)';
       var dirty = Object.keys(changedSettings()).length > 0;
       document.getElementById('settings-save').disabled = !dirty || settings.restarting;
       document.getElementById('settings-revert').disabled = !dirty || settings.restarting;

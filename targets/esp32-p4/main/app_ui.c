@@ -16,6 +16,7 @@
 #include "esp_log.h"
 #include "esp_timer.h"
 #include "esp_system.h"
+#include "bsp_shims.h"
 #include "assets/analog_center_cap.h"
 #include "assets/analog_edge_indicator.h"
 #include "assets/analog_hour_hand.h"
@@ -124,8 +125,8 @@
 #define ANALOG_TEMP_LABEL_EXT_DRAW_MARGIN 200
 #define EDGE_INDICATOR_PULSE_MIN_OPA 184
 #define EDGE_INDICATOR_PULSE_MAX_OPA 255
-#define EDGE_INDICATOR_IMPORTANT_NIGHT_TINT_OPA 66
-#define EDGE_INDICATOR_UNREAD_NIGHT_TINT_OPA 46
+#define EDGE_INDICATOR_IMPORTANT_NIGHT_TINT_OPA LV_OPA_COVER
+#define EDGE_INDICATOR_UNREAD_NIGHT_TINT_OPA LV_OPA_COVER
 #define EDGE_INDICATOR_PULSE_DURATION_MS 900
 /* Unlike ANALOG_FACE_SIZE, nothing here has a rotating-hand pivot calibrated
  * against this value, so it's safe to grow independently of the analog
@@ -243,7 +244,6 @@ typedef struct {
   lv_obj_t *conditions_view;
   lv_obj_t *message_view;
   lv_obj_t *gesture_layer;
-  lv_obj_t *night_overlay;
   lv_obj_t *debug_direct_weather_icon;
   lv_obj_t *setup_overlay;
   lv_obj_t *setup_scan_panel;
@@ -369,6 +369,10 @@ typedef struct {
   bool gesture_tracking;
   bool clock_is_estimated;
   bool night_overlay_active;
+  bool backlight_applied;
+  bool setup_night_valid;
+  bool setup_night_applied;
+  int backlight_percent;
   bool setup_scan_in_progress;
   bool setup_location_lookup_in_progress;
   bool setup_restart_pending;
@@ -556,14 +560,16 @@ static lv_color_t color_temp(void)
   return lv_color_hex(0xfff1d1);
 }
 
+/* Night palette: no blue at all and little green (amber/red), so the panel
+ * emits as little short-wavelength light as possible at night. */
 static lv_color_t color_night_primary(void)
 {
-  return lv_color_hex(0xecc0c0);
+  return lv_color_hex(0xec4700);
 }
 
 static lv_color_t color_night_muted(void)
 {
-  return lv_color_hex(0xc17a7a);
+  return lv_color_hex(0xc13a00);
 }
 
 static lv_color_t color_success(void)
@@ -599,7 +605,7 @@ static lv_color_t color_alert_soft(void)
 
 static lv_color_t color_night_alert(void)
 {
-  return lv_color_hex(0xec9682);
+  return lv_color_hex(0xff5a00);
 }
 
 static lv_obj_t *app_screen_active(void)
@@ -787,15 +793,15 @@ static void apply_analog_dial_palette(bool night_active)
     int width = 2;
 
     if ((i % 15) == 0) {
-      color = night_active ? lv_color_hex(0xe0acac) : lv_color_hex(0xf4f8ff);
+      color = night_active ? lv_color_hex(0xe04300) : lv_color_hex(0xf4f8ff);
       opacity = night_active ? 64 : LV_OPA_80;
       width = 4;
     } else if ((i % 5) == 0) {
-      color = night_active ? lv_color_hex(0xd6a0a0) : lv_color_hex(0xffffff);
+      color = night_active ? lv_color_hex(0xd64000) : lv_color_hex(0xffffff);
       opacity = night_active ? 56 : LV_OPA_70;
       width = 4;
     } else {
-      color = night_active ? lv_color_hex(0xc17e7e) : lv_color_hex(0xffffff);
+      color = night_active ? lv_color_hex(0xc13a00) : lv_color_hex(0xffffff);
       opacity = night_active ? 32 : LV_OPA_50;
     }
 
@@ -815,8 +821,8 @@ static void apply_analog_dial_palette(bool night_active)
     lv_obj_set_style_text_color(
       numeral,
       major
-        ? (night_active ? lv_color_hex(0xe1b6b6) : lv_color_hex(0xf4f8ff))
-        : (night_active ? lv_color_hex(0xc69696) : lv_color_hex(0xe0e9f7)),
+        ? (night_active ? lv_color_hex(0xe14400) : lv_color_hex(0xf4f8ff))
+        : (night_active ? lv_color_hex(0xc63b00) : lv_color_hex(0xe0e9f7)),
       0
     );
     lv_obj_set_style_text_opa(numeral, major ? LV_OPA_90 : 76, 0);
@@ -1180,6 +1186,7 @@ static void hide_setup_keyboard(void);
 static void open_setup_overlay(void);
 static void apply_view_night_state(bool active);
 static void apply_radio_night_state(bool active);
+static void apply_radio_button_colors(bool on);
 static void refresh_radio_view(void);
 static void apply_conditions_colors(void);
 static void update_weather_indicator_state(void);
@@ -1198,6 +1205,7 @@ static void show_setup_credentials_panel(
 );
 static void show_setup_location_panel(bool show_keyboard, const char *status_text);
 static void populate_setup_network_list(void);
+static void set_night_filter_tree(lv_obj_t *obj, bool night);
 static void refresh_setup_settings_buttons(void);
 static void refresh_message_ui_state(
   const app_message_snapshot_t *snapshot,
@@ -1623,6 +1631,10 @@ static void populate_setup_network_list(void)
       network->rssi
     );
     create_label(button, LV_FONT_DEFAULT, color_text_muted(), LV_TEXT_ALIGN_RIGHT, meta_text);
+  }
+
+  if (s_ui.setup_night_valid && s_ui.setup_night_applied) {
+    set_night_filter_tree(s_ui.setup_network_list, true);
   }
 }
 
@@ -2252,20 +2264,6 @@ static void refresh_forecast_labels(time_t display_time)
   }
 }
 
-static void update_night_overlay_visibility(void)
-{
-  if (s_ui.night_overlay == NULL) {
-    return;
-  }
-
-  bool show_overlay = s_ui.night_overlay_active && s_ui.current_view == APP_VIEW_MESSAGE;
-  if (show_overlay) {
-    lv_obj_clear_flag(s_ui.night_overlay, LV_OBJ_FLAG_HIDDEN);
-  } else {
-    lv_obj_add_flag(s_ui.night_overlay, LV_OBJ_FLAG_HIDDEN);
-  }
-}
-
 static void apply_image_night_tint(lv_obj_t *image, bool active, lv_color_t tint, lv_opa_t opa)
 {
   if (image == NULL) {
@@ -2313,20 +2311,20 @@ static void apply_analog_night_state(bool active)
   }
 
   if (s_ui.analog_hour_asset != NULL) {
-    apply_image_night_tint(s_ui.analog_hour_asset, active, lv_color_hex(0xecc0c0), LV_OPA_80);
+    apply_image_night_tint(s_ui.analog_hour_asset, active, color_night_primary(), LV_OPA_COVER);
   }
 
   if (s_ui.analog_minute_asset != NULL) {
-    apply_image_night_tint(s_ui.analog_minute_asset, active, lv_color_hex(0xecc0c0), LV_OPA_80);
+    apply_image_night_tint(s_ui.analog_minute_asset, active, color_night_primary(), LV_OPA_COVER);
   }
 
   if (s_ui.second_hand != NULL) {
-    apply_image_night_tint(s_ui.second_hand, active, lv_color_hex(0xbb8484), LV_OPA_60);
+    apply_image_night_tint(s_ui.second_hand, active, lv_color_hex(0xbb3800), LV_OPA_COVER);
     lv_obj_set_style_opa(s_ui.second_hand, active ? LV_OPA_80 : LV_OPA_COVER, 0);
   }
 
   if (s_ui.analog_center_cap != NULL) {
-    apply_image_night_tint(s_ui.analog_center_cap, active, lv_color_hex(0xd6aaaa), LV_OPA_30);
+    apply_image_night_tint(s_ui.analog_center_cap, active, lv_color_hex(0x5a1b00), LV_OPA_COVER);
   }
 }
 
@@ -2352,36 +2350,44 @@ static void apply_digital_night_state(bool active)
     lv_obj_set_style_text_color(s_ui.digital_meridiem_label, active ? color_night_muted() : color_accent(), 0);
   }
 
-  if (s_ui.digital_current_panel != NULL) {
-    if (active) {
-      lv_obj_add_flag(s_ui.digital_current_panel, LV_OBJ_FLAG_HIDDEN);
-    } else {
-      lv_obj_clear_flag(s_ui.digital_current_panel, LV_OBJ_FLAG_HIDDEN);
+  /* The weather block stays visible at night, recoloured amber. */
+  if (s_ui.digital_temp_label != NULL) {
+    lv_obj_set_style_text_color(s_ui.digital_temp_label, active ? color_night_primary() : color_text_primary(), 0);
+  }
+
+  if (s_ui.digital_summary_label != NULL) {
+    lv_obj_set_style_text_color(s_ui.digital_summary_label, active ? color_night_primary() : color_text_primary(), 0);
+  }
+
+  if (s_ui.digital_high_low_label != NULL) {
+    lv_obj_set_style_text_color(s_ui.digital_high_low_label, active ? color_night_muted() : color_digital_accent(), 0);
+  }
+
+  lv_obj_t *const dividers[] = { s_ui.digital_divider_top, s_ui.digital_divider_bottom };
+  for (size_t i = 0; i < sizeof(dividers) / sizeof(dividers[0]); ++i) {
+    if (dividers[i] != NULL) {
+      lv_obj_set_style_bg_color(dividers[i], active ? color_night_muted() : lv_color_hex(0x82cbff), 0);
     }
   }
 
-  if (s_ui.digital_divider_top != NULL) {
-    if (active) {
-      lv_obj_add_flag(s_ui.digital_divider_top, LV_OBJ_FLAG_HIDDEN);
-    } else {
-      lv_obj_clear_flag(s_ui.digital_divider_top, LV_OBJ_FLAG_HIDDEN);
-    }
-  }
+  apply_image_night_tint(s_ui.digital_current_icon, active, lv_color_hex(0xb03500), LV_OPA_COVER);
 
-  if (s_ui.digital_divider_bottom != NULL) {
-    if (active) {
-      lv_obj_add_flag(s_ui.digital_divider_bottom, LV_OBJ_FLAG_HIDDEN);
-    } else {
-      lv_obj_clear_flag(s_ui.digital_divider_bottom, LV_OBJ_FLAG_HIDDEN);
+  for (int i = 0; i < DAY_COUNT; ++i) {
+    if (s_ui.digital_forecast_day_labels[i] != NULL) {
+      lv_obj_set_style_text_color(
+        s_ui.digital_forecast_day_labels[i],
+        active ? color_night_muted() : color_digital_accent(),
+        0
+      );
     }
-  }
-
-  if (s_ui.digital_forecast_container != NULL) {
-    if (active) {
-      lv_obj_add_flag(s_ui.digital_forecast_container, LV_OBJ_FLAG_HIDDEN);
-    } else {
-      lv_obj_clear_flag(s_ui.digital_forecast_container, LV_OBJ_FLAG_HIDDEN);
+    if (s_ui.digital_forecast_temp_labels[i] != NULL) {
+      lv_obj_set_style_text_color(
+        s_ui.digital_forecast_temp_labels[i],
+        active ? color_night_primary() : color_text_primary(),
+        0
+      );
     }
+    apply_image_night_tint(s_ui.digital_forecast_icons[i], active, lv_color_hex(0xb03500), LV_OPA_COVER);
   }
 }
 
@@ -2407,7 +2413,7 @@ static void apply_forecast_night_state(bool active)
   }
 
   if (s_ui.forecast_tomorrow_icon != NULL) {
-    apply_image_night_tint(s_ui.forecast_tomorrow_icon, active, lv_color_hex(0xb06b6b), LV_OPA_40);
+    apply_image_night_tint(s_ui.forecast_tomorrow_icon, active, lv_color_hex(0xb03500), LV_OPA_COVER);
     lv_obj_set_style_opa(s_ui.forecast_tomorrow_icon, active ? LV_OPA_80 : LV_OPA_COVER, 0);
   }
 
@@ -2429,7 +2435,7 @@ static void apply_forecast_night_state(bool active)
     }
 
     if (s_ui.forecast_row_icons[i] != NULL) {
-      apply_image_night_tint(s_ui.forecast_row_icons[i], active, lv_color_hex(0xb06b6b), LV_OPA_40);
+      apply_image_night_tint(s_ui.forecast_row_icons[i], active, lv_color_hex(0xb03500), LV_OPA_COVER);
       lv_obj_set_style_opa(s_ui.forecast_row_icons[i], active ? LV_OPA_80 : LV_OPA_COVER, 0);
     }
   }
@@ -2455,7 +2461,7 @@ static void apply_edge_indicator_state(lv_obj_t *indicator, bool visible, bool i
     apply_image_night_tint(
       indicator,
       night_active,
-      lv_color_hex(0xd9a0a0),
+      lv_color_hex(0xd94100),
       EDGE_INDICATOR_IMPORTANT_NIGHT_TINT_OPA
     );
     lv_obj_set_style_opa(indicator, EDGE_INDICATOR_PULSE_MIN_OPA, 0);
@@ -2466,7 +2472,7 @@ static void apply_edge_indicator_state(lv_obj_t *indicator, bool visible, bool i
   apply_image_night_tint(
     indicator,
     night_active,
-    lv_color_hex(0xbf8888),
+    lv_color_hex(0xbf3900),
     EDGE_INDICATOR_UNREAD_NIGHT_TINT_OPA
   );
   lv_obj_set_style_opa(indicator, night_active ? LV_OPA_80 : LV_OPA_COVER, 0);
@@ -2534,8 +2540,76 @@ static void apply_status_night_state(bool active)
   }
 }
 
+#if !LV_USE_COLOR_FILTER
+#error "Night shift needs LVGL's colour filter: LV_USE_COLOR_FILTER=1 is set in targets/esp32-p4/CMakeLists.txt."
+#endif
+
+/* The settings menu has dozens of hand-coloured parts plus the keyboard's
+ * theme colours, so rather than giving each a night colour it gets one
+ * colour filter that maps every colour to amber of the same brightness. */
+static lv_color_t night_amber_filter_cb(const lv_color_filter_dsc_t *dsc, lv_color_t color, lv_opa_t opa)
+{
+  (void) dsc;
+  (void) opa;
+  uint8_t level = color.red;
+  if (color.green > level) level = color.green;
+  if (color.blue > level) level = color.blue;
+  return lv_color_make((uint8_t) ((level * 93) / 100), (uint8_t) ((level * 28) / 100), 0);
+}
+
+static lv_style_t *night_filter_style(void)
+{
+  static lv_style_t style;
+  static lv_color_filter_dsc_t filter;
+  static bool initialized = false;
+  if (!initialized) {
+    lv_color_filter_dsc_init(&filter, night_amber_filter_cb);
+    lv_style_init(&style);
+    lv_style_set_color_filter_dsc(&style, &filter);
+    lv_style_set_color_filter_opa(&style, LV_OPA_COVER);
+    initialized = true;
+  }
+  return &style;
+}
+
+static void set_night_filter_tree(lv_obj_t *obj, bool night)
+{
+  if (obj == NULL) {
+    return;
+  }
+
+  /* Styles match one part exactly, so every part that draws gets it. */
+  static const lv_part_t parts[] = {
+    LV_PART_MAIN, LV_PART_SCROLLBAR, LV_PART_INDICATOR, LV_PART_KNOB,
+    LV_PART_SELECTED, LV_PART_ITEMS, LV_PART_CURSOR,
+  };
+  lv_style_t *style = night_filter_style();
+  for (size_t i = 0; i < sizeof(parts) / sizeof(parts[0]); ++i) {
+    lv_obj_remove_style(obj, style, parts[i]);
+    if (night) {
+      lv_obj_add_style(obj, style, parts[i]);
+    }
+  }
+
+  uint32_t count = lv_obj_get_child_count(obj);
+  for (uint32_t i = 0; i < count; ++i) {
+    set_night_filter_tree(lv_obj_get_child(obj, (int32_t) i), night);
+  }
+}
+
+static void apply_setup_night_state(bool active)
+{
+  if (s_ui.setup_overlay == NULL || (s_ui.setup_night_valid && s_ui.setup_night_applied == active)) {
+    return;
+  }
+  set_night_filter_tree(s_ui.setup_overlay, active);
+  s_ui.setup_night_valid = true;
+  s_ui.setup_night_applied = active;
+}
+
 static void apply_view_night_state(bool active)
 {
+  apply_setup_night_state(active);
   volume_arc_set_night(s_ui.volume_arc, active);
   apply_analog_night_state(active);
   apply_digital_night_state(active);
@@ -2546,7 +2620,6 @@ static void apply_view_night_state(bool active)
   apply_conditions_colors();
   update_message_indicator_state();
   update_weather_indicator_state();
-  update_night_overlay_visibility();
 }
 
 static void set_view_mode(app_view_mode_t next_view)
@@ -3633,6 +3706,37 @@ static void apply_radio_night_state(bool active)
   if (s_ui.radio_station_label != NULL) {
     lv_obj_set_style_text_color(s_ui.radio_station_label, active ? color_night_primary() : color_text_muted(), 0);
   }
+  const radio_state_t state = audio_radio_get_state();
+  apply_radio_button_colors(state == RADIO_STATE_CONNECTING || state == RADIO_STATE_PLAYING);
+}
+
+static void apply_radio_button_colors(bool on)
+{
+  const bool night = s_ui.night_overlay_active;
+  lv_color_t main_bg = night
+    ? (on ? lv_color_hex(0x5a1000) : lv_color_hex(0x4a1800))
+    : (on ? lv_color_hex(0xa33a3a) : lv_color_hex(0x1f6fb5));
+  lv_color_t step_bg = night ? lv_color_hex(0x240a00) : lv_color_hex(0x17263b);
+  lv_color_t text = night ? color_night_primary() : lv_color_white();
+
+  if (s_ui.radio_button != NULL) {
+    lv_obj_set_style_bg_color(s_ui.radio_button, main_bg, 0);
+  }
+  if (s_ui.radio_button_label != NULL) {
+    lv_obj_set_style_text_color(s_ui.radio_button_label, text, 0);
+  }
+
+  lv_obj_t *const steps[] = { s_ui.radio_prev_button, s_ui.radio_next_button };
+  for (size_t i = 0; i < sizeof(steps) / sizeof(steps[0]); ++i) {
+    if (steps[i] == NULL) {
+      continue;
+    }
+    lv_obj_set_style_bg_color(steps[i], step_bg, 0);
+    lv_obj_t *label = lv_obj_get_child(steps[i], 0);
+    if (label != NULL) {
+      lv_obj_set_style_text_color(label, text, 0);
+    }
+  }
 }
 
 static void refresh_radio_view(void)
@@ -3659,7 +3763,7 @@ static void refresh_radio_view(void)
   }
   set_label_text(s_ui.radio_status_label, status);
   set_label_text(s_ui.radio_button_label, on ? tr("Stop") : tr("Start"));
-  lv_obj_set_style_bg_color(s_ui.radio_button, on ? lv_color_hex(0xa33a3a) : lv_color_hex(0x1f6fb5), 0);
+  apply_radio_button_colors(on);
 
   const size_t station_index = audio_radio_get_station();
   radio_station_t station;
@@ -3791,16 +3895,6 @@ static void build_radio_view(lv_obj_t *parent)
   );
   lv_obj_set_width(s_ui.radio_status_label, LV_PCT(100));
   lv_obj_align(s_ui.radio_status_label, LV_ALIGN_CENTER, 0, 130);
-}
-
-static void build_night_overlay(lv_obj_t *parent)
-{
-  s_ui.night_overlay = lv_obj_create(parent);
-  lv_obj_set_size(s_ui.night_overlay, LV_PCT(100), LV_PCT(100));
-  lv_obj_set_style_bg_color(s_ui.night_overlay, lv_color_hex(0x6b0909), 0);
-  lv_obj_set_style_bg_opa(s_ui.night_overlay, LV_OPA_30, 0);
-  lv_obj_set_style_border_width(s_ui.night_overlay, 0, 0);
-  lv_obj_add_flag(s_ui.night_overlay, LV_OBJ_FLAG_HIDDEN);
 }
 
 /* Settings sits above home: swipe up returns, like the Pi. Only presses on
@@ -4489,7 +4583,7 @@ static void apply_conditions_colors(void)
   );
 
   lv_obj_set_style_border_color(s_ui.conditions_ring, night ? color_night_muted() : lv_color_hex(0xd6e2f0), 0);
-  lv_obj_set_style_bg_color(s_ui.conditions_ring, night ? lv_color_hex(0x521e1e) : lv_color_hex(0x354e7e), 0);
+  lv_obj_set_style_bg_color(s_ui.conditions_ring, night ? lv_color_hex(0x2a0800) : lv_color_hex(0x354e7e), 0);
   for (int i = 0; i < COND_TICK_COUNT; ++i) {
     if (s_ui.conditions_ticks[i] != NULL) {
       lv_obj_set_style_line_color(s_ui.conditions_ticks[i], night ? color_night_muted() : lv_color_hex(0xe0e9f7), 0);
@@ -4704,11 +4798,47 @@ static void update_weather_status(const char *status_text)
   lv_obj_add_flag(s_ui.weather_status_label, LV_OBJ_FLAG_HIDDEN);
 }
 
+/* Backlight is where most of the blue comes from at night: even "black"
+ * pixels let the white LED backlight through. During night shift it drops to
+ * the configured level; a touch lifts it to a readable level for a while. */
+#define DAY_BACKLIGHT_PERCENT 100
+#define NIGHT_WAKE_BACKLIGHT_PERCENT 40
+#define NIGHT_WAKE_MS 10000
+
+static int backlight_target_percent(const device_config_t *config, bool night_active)
+{
+  if (!night_active) {
+    return DAY_BACKLIGHT_PERCENT;
+  }
+
+  int level = config->night_brightness > 100 ? 100 : config->night_brightness;
+  if (level < NIGHT_WAKE_BACKLIGHT_PERCENT && lv_display_get_inactive_time(NULL) < NIGHT_WAKE_MS) {
+    level = NIGHT_WAKE_BACKLIGHT_PERCENT;
+  }
+  return level;
+}
+
+static void apply_backlight(int percent)
+{
+  if (s_ui.backlight_applied && s_ui.backlight_percent == percent) {
+    return;
+  }
+
+  esp_err_t err = bsp_display_brightness_set(percent);
+  if (err != ESP_OK) {
+    ESP_LOGW(TAG, "Backlight %d%% failed: %s", percent, esp_err_to_name(err));
+    return;
+  }
+  s_ui.backlight_applied = true;
+  s_ui.backlight_percent = percent;
+}
+
 static void update_night_overlay(const device_config_t *config, const struct tm *local_time)
 {
   bool active = is_night_shift_active(config, local_time);
   s_ui.night_overlay_active = active;
   apply_view_night_state(active);
+  apply_backlight(backlight_target_percent(config, active));
 }
 
 static void build_app_shell(const device_config_t *config)
@@ -4745,7 +4875,6 @@ static void build_app_shell(const device_config_t *config)
   /* Above the gesture layer so it receives touches itself. */
   s_ui.volume_arc = create_volume_arc(s_ui.stage);
   build_status_stack(s_ui.stage);
-  build_night_overlay(s_ui.stage);
   build_setup_overlay(s_ui.stage);
   build_direct_weather_icon_probe();
 
