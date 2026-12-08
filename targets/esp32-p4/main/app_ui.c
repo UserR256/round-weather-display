@@ -1184,6 +1184,7 @@ static void hide_setup_keyboard(void);
 static void open_setup_overlay(void);
 static void apply_view_night_state(bool active);
 static void apply_radio_night_state(bool active);
+static void apply_radio_button_colors(bool on);
 static void refresh_radio_view(void);
 static void apply_conditions_colors(void);
 static void update_weather_indicator_state(void);
@@ -2342,36 +2343,44 @@ static void apply_digital_night_state(bool active)
     lv_obj_set_style_text_color(s_ui.digital_meridiem_label, active ? color_night_muted() : color_accent(), 0);
   }
 
-  if (s_ui.digital_current_panel != NULL) {
-    if (active) {
-      lv_obj_add_flag(s_ui.digital_current_panel, LV_OBJ_FLAG_HIDDEN);
-    } else {
-      lv_obj_clear_flag(s_ui.digital_current_panel, LV_OBJ_FLAG_HIDDEN);
+  /* The weather block stays visible at night, recoloured amber. */
+  if (s_ui.digital_temp_label != NULL) {
+    lv_obj_set_style_text_color(s_ui.digital_temp_label, active ? color_night_primary() : color_text_primary(), 0);
+  }
+
+  if (s_ui.digital_summary_label != NULL) {
+    lv_obj_set_style_text_color(s_ui.digital_summary_label, active ? color_night_primary() : color_text_primary(), 0);
+  }
+
+  if (s_ui.digital_high_low_label != NULL) {
+    lv_obj_set_style_text_color(s_ui.digital_high_low_label, active ? color_night_muted() : color_digital_accent(), 0);
+  }
+
+  lv_obj_t *const dividers[] = { s_ui.digital_divider_top, s_ui.digital_divider_bottom };
+  for (size_t i = 0; i < sizeof(dividers) / sizeof(dividers[0]); ++i) {
+    if (dividers[i] != NULL) {
+      lv_obj_set_style_bg_color(dividers[i], active ? color_night_muted() : lv_color_hex(0x82cbff), 0);
     }
   }
 
-  if (s_ui.digital_divider_top != NULL) {
-    if (active) {
-      lv_obj_add_flag(s_ui.digital_divider_top, LV_OBJ_FLAG_HIDDEN);
-    } else {
-      lv_obj_clear_flag(s_ui.digital_divider_top, LV_OBJ_FLAG_HIDDEN);
-    }
-  }
+  apply_image_night_tint(s_ui.digital_current_icon, active, lv_color_hex(0xb03500), LV_OPA_COVER);
 
-  if (s_ui.digital_divider_bottom != NULL) {
-    if (active) {
-      lv_obj_add_flag(s_ui.digital_divider_bottom, LV_OBJ_FLAG_HIDDEN);
-    } else {
-      lv_obj_clear_flag(s_ui.digital_divider_bottom, LV_OBJ_FLAG_HIDDEN);
+  for (int i = 0; i < DAY_COUNT; ++i) {
+    if (s_ui.digital_forecast_day_labels[i] != NULL) {
+      lv_obj_set_style_text_color(
+        s_ui.digital_forecast_day_labels[i],
+        active ? color_night_muted() : color_digital_accent(),
+        0
+      );
     }
-  }
-
-  if (s_ui.digital_forecast_container != NULL) {
-    if (active) {
-      lv_obj_add_flag(s_ui.digital_forecast_container, LV_OBJ_FLAG_HIDDEN);
-    } else {
-      lv_obj_clear_flag(s_ui.digital_forecast_container, LV_OBJ_FLAG_HIDDEN);
+    if (s_ui.digital_forecast_temp_labels[i] != NULL) {
+      lv_obj_set_style_text_color(
+        s_ui.digital_forecast_temp_labels[i],
+        active ? color_night_primary() : color_text_primary(),
+        0
+      );
     }
+    apply_image_night_tint(s_ui.digital_forecast_icons[i], active, lv_color_hex(0xb03500), LV_OPA_COVER);
   }
 }
 
@@ -3622,6 +3631,37 @@ static void apply_radio_night_state(bool active)
   if (s_ui.radio_station_label != NULL) {
     lv_obj_set_style_text_color(s_ui.radio_station_label, active ? color_night_primary() : color_text_muted(), 0);
   }
+  const radio_state_t state = audio_radio_get_state();
+  apply_radio_button_colors(state == RADIO_STATE_CONNECTING || state == RADIO_STATE_PLAYING);
+}
+
+static void apply_radio_button_colors(bool on)
+{
+  const bool night = s_ui.night_overlay_active;
+  lv_color_t main_bg = night
+    ? (on ? lv_color_hex(0x5a1000) : lv_color_hex(0x4a1800))
+    : (on ? lv_color_hex(0xa33a3a) : lv_color_hex(0x1f6fb5));
+  lv_color_t step_bg = night ? lv_color_hex(0x240a00) : lv_color_hex(0x17263b);
+  lv_color_t text = night ? color_night_primary() : lv_color_white();
+
+  if (s_ui.radio_button != NULL) {
+    lv_obj_set_style_bg_color(s_ui.radio_button, main_bg, 0);
+  }
+  if (s_ui.radio_button_label != NULL) {
+    lv_obj_set_style_text_color(s_ui.radio_button_label, text, 0);
+  }
+
+  lv_obj_t *const steps[] = { s_ui.radio_prev_button, s_ui.radio_next_button };
+  for (size_t i = 0; i < sizeof(steps) / sizeof(steps[0]); ++i) {
+    if (steps[i] == NULL) {
+      continue;
+    }
+    lv_obj_set_style_bg_color(steps[i], step_bg, 0);
+    lv_obj_t *label = lv_obj_get_child(steps[i], 0);
+    if (label != NULL) {
+      lv_obj_set_style_text_color(label, text, 0);
+    }
+  }
 }
 
 static void refresh_radio_view(void)
@@ -3648,7 +3688,7 @@ static void refresh_radio_view(void)
   }
   set_label_text(s_ui.radio_status_label, status);
   set_label_text(s_ui.radio_button_label, on ? tr("Stop") : tr("Start"));
-  lv_obj_set_style_bg_color(s_ui.radio_button, on ? lv_color_hex(0xa33a3a) : lv_color_hex(0x1f6fb5), 0);
+  apply_radio_button_colors(on);
 
   const size_t station_index = audio_radio_get_station();
   radio_station_t station;
