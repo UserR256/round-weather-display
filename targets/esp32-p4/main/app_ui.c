@@ -17,6 +17,7 @@
 #include "esp_timer.h"
 #include "esp_system.h"
 #include "bsp_shims.h"
+#include "night_schedule.h"
 #include "assets/analog_center_cap.h"
 #include "assets/analog_edge_indicator.h"
 #include "assets/analog_hour_hand.h"
@@ -126,6 +127,8 @@
 #define EDGE_INDICATOR_PULSE_MIN_OPA 184
 #define EDGE_INDICATOR_PULSE_MAX_OPA 255
 #define EDGE_INDICATOR_IMPORTANT_NIGHT_TINT_OPA LV_OPA_COVER
+#define FADE_IMAGE_MAX 72
+#define NIGHT_TWIN_MAX 8
 #define EDGE_INDICATOR_UNREAD_NIGHT_TINT_OPA LV_OPA_COVER
 #define EDGE_INDICATOR_PULSE_DURATION_MS 900
 /* Unlike ANALOG_FACE_SIZE, nothing here has a rotating-hand pivot calibrated
@@ -371,6 +374,18 @@ typedef struct {
   bool night_overlay_active;
   bool backlight_applied;
   bool setup_night_valid;
+  uint8_t fade_opa;                 /* 0 = day, 255 = nearly night; 0 at full night */
+  bool fade_filter_valid;
+  uint8_t fade_filter_opa;
+  bool fade_images_tinted;
+  uint8_t fade_image_count;
+  lv_obj_t *fade_images[FADE_IMAGE_MAX];
+  lv_color_t fade_image_recolor[FADE_IMAGE_MAX];
+  lv_opa_t fade_image_recolor_opa[FADE_IMAGE_MAX];
+  uint8_t night_twin_count;
+  lv_obj_t *night_twin_base[NIGHT_TWIN_MAX];
+  lv_obj_t *night_twins[NIGHT_TWIN_MAX];
+  bool night_twin_fades_base[NIGHT_TWIN_MAX];
   bool setup_night_applied;
   int backlight_percent;
   bool setup_scan_in_progress;
@@ -671,29 +686,6 @@ static int parse_hhmm_minutes(const char *value)
   }
 
   return hours * 60 + minutes;
-}
-
-static bool is_night_shift_active(const device_config_t *config, const struct tm *local_time)
-{
-  if (config == NULL || local_time == NULL || !config->night_shift_enabled) {
-    return false;
-  }
-
-  int start = parse_hhmm_minutes(config->night_shift_start);
-  int end = parse_hhmm_minutes(config->night_shift_end);
-  if (start < 0 || end < 0) {
-    return false;
-  }
-
-  int now_minutes = local_time->tm_hour * 60 + local_time->tm_min;
-  if (start == end) {
-    return true;
-  }
-  if (start < end) {
-    return now_minutes >= start && now_minutes < end;
-  }
-
-  return now_minutes >= start || now_minutes < end;
 }
 
 static void set_label_text(lv_obj_t *label, const char *text)
@@ -1206,6 +1198,9 @@ static void show_setup_credentials_panel(
 static void show_setup_location_panel(bool show_keyboard, const char *status_text);
 static void populate_setup_network_list(void);
 static void set_night_filter_tree(lv_obj_t *obj, bool night);
+static lv_style_t *night_fade_style(void);
+static void set_filter_tree(lv_obj_t *obj, lv_style_t *style, bool on);
+static void apply_night_visuals(void);
 static void refresh_setup_settings_buttons(void);
 static void refresh_message_ui_state(
   const app_message_snapshot_t *snapshot,
@@ -1633,6 +1628,7 @@ static void populate_setup_network_list(void)
     create_label(button, LV_FONT_DEFAULT, color_text_muted(), LV_TEXT_ALIGN_RIGHT, meta_text);
   }
 
+  set_filter_tree(s_ui.setup_network_list, night_fade_style(), true);
   if (s_ui.setup_night_valid && s_ui.setup_night_applied) {
     set_night_filter_tree(s_ui.setup_network_list, true);
   }
@@ -2547,32 +2543,62 @@ static void apply_status_night_state(bool active)
 /* The settings menu has dozens of hand-coloured parts plus the keyboard's
  * theme colours, so rather than giving each a night colour it gets one
  * colour filter that maps every colour to amber of the same brightness. */
-static lv_color_t night_amber_filter_cb(const lv_color_filter_dsc_t *dsc, lv_color_t color, lv_opa_t opa)
+static lv_color_t amber_of(lv_color_t color)
 {
-  (void) dsc;
-  (void) opa;
   uint8_t level = color.red;
   if (color.green > level) level = color.green;
   if (color.blue > level) level = color.blue;
   return lv_color_make((uint8_t) ((level * 93) / 100), (uint8_t) ((level * 28) / 100), 0);
 }
 
+static lv_color_t night_amber_filter_cb(const lv_color_filter_dsc_t *dsc, lv_color_t color, lv_opa_t opa)
+{
+  (void) dsc;
+  (void) opa;
+  return amber_of(color);
+}
+
+/* Evening/morning transition: the day palette slides towards amber of the
+ * same brightness; the style's filter opa is the progress. */
+static lv_color_t night_fade_filter_cb(const lv_color_filter_dsc_t *dsc, lv_color_t color, lv_opa_t opa)
+{
+  (void) dsc;
+  return lv_color_mix(amber_of(color), color, opa);
+}
+
+static lv_style_t *make_filter_style(lv_style_t *style, lv_color_filter_dsc_t *filter, lv_color_filter_cb_t cb, lv_opa_t opa)
+{
+  lv_color_filter_dsc_init(filter, cb);
+  lv_style_init(style);
+  lv_style_set_color_filter_dsc(style, filter);
+  lv_style_set_color_filter_opa(style, opa);
+  return style;
+}
+
 static lv_style_t *night_filter_style(void)
 {
   static lv_style_t style;
   static lv_color_filter_dsc_t filter;
-  static bool initialized = false;
-  if (!initialized) {
-    lv_color_filter_dsc_init(&filter, night_amber_filter_cb);
-    lv_style_init(&style);
-    lv_style_set_color_filter_dsc(&style, &filter);
-    lv_style_set_color_filter_opa(&style, LV_OPA_COVER);
-    initialized = true;
+  static lv_style_t *ready = NULL;
+  if (ready == NULL) {
+    ready = make_filter_style(&style, &filter, night_amber_filter_cb, LV_OPA_COVER);
   }
-  return &style;
+  return ready;
 }
 
-static void set_night_filter_tree(lv_obj_t *obj, bool night)
+static lv_style_t *night_fade_style(void)
+{
+  static lv_style_t style;
+  static lv_color_filter_dsc_t filter;
+  static lv_style_t *ready = NULL;
+  if (ready == NULL) {
+    /* opa 0: the filter is skipped entirely until a transition starts. */
+    ready = make_filter_style(&style, &filter, night_fade_filter_cb, LV_OPA_TRANSP);
+  }
+  return ready;
+}
+
+static void set_filter_tree(lv_obj_t *obj, lv_style_t *style, bool on)
 {
   if (obj == NULL) {
     return;
@@ -2583,18 +2609,150 @@ static void set_night_filter_tree(lv_obj_t *obj, bool night)
     LV_PART_MAIN, LV_PART_SCROLLBAR, LV_PART_INDICATOR, LV_PART_KNOB,
     LV_PART_SELECTED, LV_PART_ITEMS, LV_PART_CURSOR,
   };
-  lv_style_t *style = night_filter_style();
-  for (size_t i = 0; i < sizeof(parts) / sizeof(parts[0]); ++i) {
+  /* Labels and images (most of the tree) only draw their main part. */
+  size_t part_count = (lv_obj_check_type(obj, &lv_label_class) || lv_obj_check_type(obj, &lv_image_class))
+    ? 1
+    : sizeof(parts) / sizeof(parts[0]);
+  for (size_t i = 0; i < part_count; ++i) {
     lv_obj_remove_style(obj, style, parts[i]);
-    if (night) {
+    if (on) {
       lv_obj_add_style(obj, style, parts[i]);
     }
   }
 
   uint32_t count = lv_obj_get_child_count(obj);
   for (uint32_t i = 0; i < count; ++i) {
-    set_night_filter_tree(lv_obj_get_child(obj, (int32_t) i), night);
+    set_filter_tree(lv_obj_get_child(obj, (int32_t) i), style, on);
   }
+}
+
+static void set_night_filter_tree(lv_obj_t *obj, bool night)
+{
+  set_filter_tree(obj, night_filter_style(), night);
+}
+
+/* Full-screen backdrops (stage discs, forecast frame) cross-fade into their
+ * night artwork through a twin image on top whose opacity follows the fade. */
+/* fade_base: for translucent artwork, also fade the day version out so the
+ * two don't stack; opaque backdrops keep the base fully drawn underneath. */
+static void add_night_twin(lv_obj_t *base, const void *night_src, lv_align_t align, int32_t x, int32_t y, bool fade_base)
+{
+  if (base == NULL || s_ui.night_twin_count >= NIGHT_TWIN_MAX) {
+    return;
+  }
+  lv_obj_t *twin = lv_image_create(lv_obj_get_parent(base));
+  lv_image_set_src(twin, night_src);
+  lv_obj_align(twin, align, x, y);
+  lv_obj_move_to_index(twin, lv_obj_get_index(base) + 1);
+  lv_obj_remove_flag(twin, LV_OBJ_FLAG_CLICKABLE);
+  lv_obj_add_flag(twin, LV_OBJ_FLAG_HIDDEN);
+  s_ui.night_twin_base[s_ui.night_twin_count] = base;
+  s_ui.night_twins[s_ui.night_twin_count] = twin;
+  s_ui.night_twin_fades_base[s_ui.night_twin_count] = fade_base;
+  s_ui.night_twin_count++;
+}
+
+static bool is_night_twin_or_base(const lv_obj_t *obj)
+{
+  for (uint8_t i = 0; i < s_ui.night_twin_count; ++i) {
+    if (obj == s_ui.night_twins[i] || obj == s_ui.night_twin_base[i]) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/* Other images (hands, weather icons, indicators) are tinted towards amber
+ * during the transition. A8 masks already recoloured at full opacity are
+ * coloured by the filter instead, so they are skipped. */
+static void collect_fade_images(lv_obj_t *obj)
+{
+  if (obj == NULL) {
+    return;
+  }
+  if (lv_obj_check_type(obj, &lv_image_class)
+      && !is_night_twin_or_base(obj)
+      && lv_obj_get_style_image_recolor_opa(obj, LV_PART_MAIN) < LV_OPA_COVER
+      && s_ui.fade_image_count < FADE_IMAGE_MAX) {
+    uint8_t n = s_ui.fade_image_count++;
+    s_ui.fade_images[n] = obj;
+    s_ui.fade_image_recolor[n] = lv_obj_get_style_image_recolor(obj, LV_PART_MAIN);
+    s_ui.fade_image_recolor_opa[n] = lv_obj_get_style_image_recolor_opa(obj, LV_PART_MAIN);
+  }
+  uint32_t count = lv_obj_get_child_count(obj);
+  for (uint32_t i = 0; i < count; ++i) {
+    collect_fade_images(lv_obj_get_child(obj, (int32_t) i));
+  }
+}
+
+static void setup_night_fade(void)
+{
+  add_night_twin(s_ui.analog_stage_image, &analog_stage_night, LV_ALIGN_CENTER, 0, 0, false);
+  add_night_twin(s_ui.digital_stage_image, &digital_stage_night, LV_ALIGN_CENTER, 0, 0, false);
+  add_night_twin(s_ui.forecast_stage_image, &round_stage_night, LV_ALIGN_CENTER, 0, 0, false);
+  add_night_twin(
+    s_ui.forecast_tomorrow_frame, &forecast_tomorrow_frame_night, LV_ALIGN_TOP_MID, 0, FORECAST_TOMORROW_FRAME_TOP, true
+  );
+  add_night_twin(s_ui.conditions_stage_image, &round_stage_night, LV_ALIGN_CENTER, 0, 0, false);
+  add_night_twin(s_ui.message_stage_image, &round_stage_night, LV_ALIGN_CENTER, 0, 0, false);
+  add_night_twin(s_ui.radio_stage_image, &round_stage_night, LV_ALIGN_CENTER, 0, 0, false);
+  collect_fade_images(s_ui.stage);
+  set_filter_tree(s_ui.stage, night_fade_style(), true);
+}
+
+static void apply_night_fade(uint8_t opa)
+{
+  if (!s_ui.fade_filter_valid || s_ui.fade_filter_opa != opa) {
+    lv_style_set_color_filter_opa(night_fade_style(), opa);
+    lv_obj_report_style_change(night_fade_style());
+    s_ui.fade_filter_valid = true;
+    s_ui.fade_filter_opa = opa;
+  }
+
+  for (uint8_t i = 0; i < s_ui.night_twin_count; ++i) {
+    if (opa > 0) {
+      lv_obj_set_style_opa(s_ui.night_twins[i], opa, 0);
+      lv_obj_remove_flag(s_ui.night_twins[i], LV_OBJ_FLAG_HIDDEN);
+    } else {
+      lv_obj_add_flag(s_ui.night_twins[i], LV_OBJ_FLAG_HIDDEN);
+    }
+    if (s_ui.night_twin_fades_base[i]) {
+      lv_obj_set_style_opa(s_ui.night_twin_base[i], (lv_opa_t) (LV_OPA_COVER - opa), 0);
+    }
+  }
+
+  if (opa > 0) {
+    for (uint8_t i = 0; i < s_ui.fade_image_count; ++i) {
+      lv_obj_set_style_image_recolor(s_ui.fade_images[i], lv_color_hex(0xd04000), 0);
+      lv_obj_set_style_image_recolor_opa(s_ui.fade_images[i], opa, 0);
+    }
+    s_ui.fade_images_tinted = true;
+  }
+}
+
+/* Undo the transition tint before the night/day palette is applied, so the
+ * palette's own image tints are what remains. */
+static void clear_night_fade_images(void)
+{
+  if (!s_ui.fade_images_tinted) {
+    return;
+  }
+  for (uint8_t i = 0; i < s_ui.fade_image_count; ++i) {
+    lv_obj_set_style_image_recolor(s_ui.fade_images[i], s_ui.fade_image_recolor[i], 0);
+    lv_obj_set_style_image_recolor_opa(s_ui.fade_images[i], s_ui.fade_image_recolor_opa[i], 0);
+  }
+  s_ui.fade_images_tinted = false;
+}
+
+/* Everything the night level drives on screen, in the order that keeps the
+ * palette's own tints intact. */
+static void apply_night_visuals(void)
+{
+  if (s_ui.fade_opa == 0) {
+    clear_night_fade_images();
+  }
+  apply_view_night_state(s_ui.night_overlay_active);
+  apply_night_fade(s_ui.fade_opa);
 }
 
 static void apply_setup_night_state(bool active)
@@ -2694,7 +2852,7 @@ static void set_view_mode(app_view_mode_t next_view)
     }
   }
 
-  apply_view_night_state(s_ui.night_overlay_active);
+  apply_night_visuals();
 }
 
 /* During a storm alert, conditions jumps ahead of the forecast so one swipe
@@ -4805,14 +4963,37 @@ static void update_weather_status(const char *status_text)
 #define NIGHT_WAKE_BACKLIGHT_PERCENT 40
 #define NIGHT_WAKE_MS 10000
 
-static int backlight_target_percent(const device_config_t *config, bool night_active)
+static float night_level_now(const device_config_t *config, time_t now, const struct tm *local_time)
 {
-  if (!night_active) {
-    return DAY_BACKLIGHT_PERCENT;
+  if (config == NULL || local_time == NULL || !config->night_shift_enabled) {
+    return 0.0f;
   }
 
-  int level = config->night_brightness > 100 ? 100 : config->night_brightness;
-  if (level < NIGHT_WAKE_BACKLIGHT_PERCENT && lv_display_get_inactive_time(NULL) < NIGHT_WAKE_MS) {
+  if (strings_equal_ignore_case(config->night_shift_mode, "sun") && config->location_ready) {
+    char *lat_end = NULL;
+    char *lon_end = NULL;
+    double latitude = strtod(config->latitude, &lat_end);
+    double longitude = strtod(config->longitude, &lon_end);
+    if (lat_end != config->latitude && lon_end != config->longitude) {
+      return night_schedule_sun_level(night_schedule_sun_altitude(now, latitude, longitude));
+    }
+    /* No usable location: fall back to the fixed times below. */
+  }
+
+  return night_schedule_times_level(
+    parse_hhmm_minutes(config->night_shift_start),
+    parse_hhmm_minutes(config->night_shift_end),
+    local_time->tm_hour * 60 + local_time->tm_min,
+    NIGHT_SCHEDULE_FADE_MINUTES
+  );
+}
+
+static int backlight_target_percent(const device_config_t *config, float night_level)
+{
+  int night = config->night_brightness > 100 ? 100 : config->night_brightness;
+  int level = night_schedule_backlight(night_level, DAY_BACKLIGHT_PERCENT, night);
+  if (night_level > 0.0f && level < NIGHT_WAKE_BACKLIGHT_PERCENT
+      && lv_display_get_inactive_time(NULL) < NIGHT_WAKE_MS) {
     level = NIGHT_WAKE_BACKLIGHT_PERCENT;
   }
   return level;
@@ -4833,12 +5014,14 @@ static void apply_backlight(int percent)
   s_ui.backlight_percent = percent;
 }
 
-static void update_night_overlay(const device_config_t *config, const struct tm *local_time)
+static void update_night_overlay(const device_config_t *config, time_t now, const struct tm *local_time)
 {
-  bool active = is_night_shift_active(config, local_time);
-  s_ui.night_overlay_active = active;
-  apply_view_night_state(active);
-  apply_backlight(backlight_target_percent(config, active));
+  float level = night_level_now(config, now, local_time);
+  bool full = level >= 1.0f;
+  s_ui.night_overlay_active = full;
+  s_ui.fade_opa = full ? 0 : (uint8_t) lroundf(level * 255.0f);
+  apply_night_visuals();
+  apply_backlight(backlight_target_percent(config, level));
 }
 
 static void build_app_shell(const device_config_t *config)
@@ -4877,6 +5060,7 @@ static void build_app_shell(const device_config_t *config)
   build_status_stack(s_ui.stage);
   build_setup_overlay(s_ui.stage);
   build_direct_weather_icon_probe();
+  setup_night_fade();
 
   if (strings_equal_ignore_case(config->default_clock_face, "analog")) {
     s_ui.last_home_view = APP_VIEW_ANALOG;
@@ -4985,7 +5169,7 @@ esp_err_t app_ui_update_runtime(
     }
   }
   refresh_message_ui_state(&runtime->message, runtime->unread_message_count, runtime->has_important_message);
-  update_night_overlay(config, &local_time);
+  update_night_overlay(config, display_time, &local_time);
   update_clock_status(s_ui.clock_is_estimated);
   update_weather_status(runtime->weather_status);
   update_setup_prompt(config);

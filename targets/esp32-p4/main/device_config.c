@@ -81,6 +81,7 @@ void device_config_set_defaults(device_config_t *config)
   copy_string(config->time_format, sizeof(config->time_format), "12");
   copy_string(config->night_shift_start, sizeof(config->night_shift_start), "22:00");
   copy_string(config->night_shift_end, sizeof(config->night_shift_end), "06:00");
+  copy_string(config->night_shift_mode, sizeof(config->night_shift_mode), "times");
   config->leading_zero_12h = true;
   config->night_shift_enabled = false;
   config->night_brightness = DEVICE_CONFIG_NIGHT_BRIGHTNESS_DEFAULT;
@@ -285,6 +286,18 @@ esp_err_t device_config_load_or_init(device_config_t *config)
     goto exit;
   }
 
+  err = load_or_seed_string(
+    handle,
+    "night_mode",
+    config->night_shift_mode,
+    sizeof(config->night_shift_mode),
+    config->night_shift_mode,
+    &dirty
+  );
+  if (err != ESP_OK) {
+    goto exit;
+  }
+
   uint8_t night_shift = 0;
   err = nvs_get_u8(handle, "night", &night_shift);
   if (err == ESP_ERR_NVS_NOT_FOUND) {
@@ -481,6 +494,11 @@ esp_err_t device_config_save(device_config_t *config)
   }
 
   err = save_string(handle, "night_end", config->night_shift_end);
+  if (err != ESP_OK) {
+    goto exit;
+  }
+
+  err = save_string(handle, "night_mode", config->night_shift_mode);
   if (err != ESP_OK) {
     goto exit;
   }

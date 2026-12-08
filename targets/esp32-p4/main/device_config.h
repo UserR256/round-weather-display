@@ -29,6 +29,7 @@ typedef struct {
   char longitude[DEVICE_CONFIG_COORD_LEN];
   char night_shift_start[DEVICE_CONFIG_TIME_STR_LEN];
   char night_shift_end[DEVICE_CONFIG_TIME_STR_LEN];
+  char night_shift_mode[DEVICE_CONFIG_SHORT_STR_LEN];   /* "times" or "sun" */
   bool leading_zero_12h;
   bool night_shift_enabled;
   uint8_t night_brightness;   /* backlight % during night shift, 0..100 */

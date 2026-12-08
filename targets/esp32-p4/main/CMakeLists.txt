@@ -9,6 +9,7 @@ idf_component_register(
   SRCS
     ${APP_ASSET_SOURCES}
     "main.c"
+    "night_schedule.c"
     "app_benchmark.c"
     "app_parity_lab.c"
     "app_ui.c"
