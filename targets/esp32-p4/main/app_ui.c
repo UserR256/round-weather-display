@@ -370,6 +370,8 @@ typedef struct {
   bool clock_is_estimated;
   bool night_overlay_active;
   bool backlight_applied;
+  bool setup_night_valid;
+  bool setup_night_applied;
   int backlight_percent;
   bool setup_scan_in_progress;
   bool setup_location_lookup_in_progress;
@@ -1203,6 +1205,7 @@ static void show_setup_credentials_panel(
 );
 static void show_setup_location_panel(bool show_keyboard, const char *status_text);
 static void populate_setup_network_list(void);
+static void set_night_filter_tree(lv_obj_t *obj, bool night);
 static void refresh_setup_settings_buttons(void);
 static void refresh_message_ui_state(
   const app_message_snapshot_t *snapshot,
@@ -1628,6 +1631,10 @@ static void populate_setup_network_list(void)
       network->rssi
     );
     create_label(button, LV_FONT_DEFAULT, color_text_muted(), LV_TEXT_ALIGN_RIGHT, meta_text);
+  }
+
+  if (s_ui.setup_night_valid && s_ui.setup_night_applied) {
+    set_night_filter_tree(s_ui.setup_network_list, true);
   }
 }
 
@@ -2533,8 +2540,76 @@ static void apply_status_night_state(bool active)
   }
 }
 
+#if !LV_USE_COLOR_FILTER
+#error "Night shift needs CONFIG_LV_USE_COLOR_FILTER=y (in sdkconfig.defaults). An older local sdkconfig keeps it off: delete targets/esp32-p4/sdkconfig once and build again."
+#endif
+
+/* The settings menu has dozens of hand-coloured parts plus the keyboard's
+ * theme colours, so rather than giving each a night colour it gets one
+ * colour filter that maps every colour to amber of the same brightness. */
+static lv_color_t night_amber_filter_cb(const lv_color_filter_dsc_t *dsc, lv_color_t color, lv_opa_t opa)
+{
+  (void) dsc;
+  (void) opa;
+  uint8_t level = color.red;
+  if (color.green > level) level = color.green;
+  if (color.blue > level) level = color.blue;
+  return lv_color_make((uint8_t) ((level * 93) / 100), (uint8_t) ((level * 28) / 100), 0);
+}
+
+static lv_style_t *night_filter_style(void)
+{
+  static lv_style_t style;
+  static lv_color_filter_dsc_t filter;
+  static bool initialized = false;
+  if (!initialized) {
+    lv_color_filter_dsc_init(&filter, night_amber_filter_cb);
+    lv_style_init(&style);
+    lv_style_set_color_filter_dsc(&style, &filter);
+    lv_style_set_color_filter_opa(&style, LV_OPA_COVER);
+    initialized = true;
+  }
+  return &style;
+}
+
+static void set_night_filter_tree(lv_obj_t *obj, bool night)
+{
+  if (obj == NULL) {
+    return;
+  }
+
+  /* Styles match one part exactly, so every part that draws gets it. */
+  static const lv_part_t parts[] = {
+    LV_PART_MAIN, LV_PART_SCROLLBAR, LV_PART_INDICATOR, LV_PART_KNOB,
+    LV_PART_SELECTED, LV_PART_ITEMS, LV_PART_CURSOR,
+  };
+  lv_style_t *style = night_filter_style();
+  for (size_t i = 0; i < sizeof(parts) / sizeof(parts[0]); ++i) {
+    lv_obj_remove_style(obj, style, parts[i]);
+    if (night) {
+      lv_obj_add_style(obj, style, parts[i]);
+    }
+  }
+
+  uint32_t count = lv_obj_get_child_count(obj);
+  for (uint32_t i = 0; i < count; ++i) {
+    set_night_filter_tree(lv_obj_get_child(obj, (int32_t) i), night);
+  }
+}
+
+static void apply_setup_night_state(bool active)
+{
+  if (s_ui.setup_overlay == NULL || (s_ui.setup_night_valid && s_ui.setup_night_applied == active)) {
+    return;
+  }
+  set_night_filter_tree(s_ui.setup_overlay, active);
+  s_ui.setup_night_valid = true;
+  s_ui.setup_night_applied = active;
+}
+
 static void apply_view_night_state(bool active)
 {
+  apply_setup_night_state(active);
   volume_arc_set_night(s_ui.volume_arc, active);
   apply_analog_night_state(active);
   apply_digital_night_state(active);
