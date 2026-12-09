@@ -222,6 +222,24 @@ static void radio_task(void *arg) {
       break;
     }
     ESP_LOGI(TAG, "Station: %s", station.name);
+
+    // Audio output first, then the stream. The I2S DMA buffers need ~16 KB of
+    // internal RAM; once the stream is connected, the station's initial burst
+    // lands in Wi-Fi/lwIP receive buffers in that same RAM before we read it,
+    // and the I2S allocation then fails (seen: DMA free 28 KB -> 4 KB within
+    // the allocation). Already open on a reconnect, then this returns at once.
+    if (audio_beep_init() != ESP_OK) {
+      // Without this check the radio "played" into a closed codec: silent, but
+      // reported as playing.
+      ESP_LOGE(TAG, "Audio output unavailable");
+      heap_diag("radio audio init failed");
+      audio_failed = true;
+      if (++failures >= RADIO_MAX_RETRIES) { gave_up = true; break; }
+      vTaskDelay(pdMS_TO_TICKS(RADIO_RETRY_DELAY_MS));
+      continue;
+    }
+    heap_diag("radio audio up");
+
     esp_http_client_handle_t client = radio_connect(station.url);
     if (!client) {
       if (++failures >= RADIO_MAX_RETRIES) { gave_up = true; break; }
@@ -229,20 +247,6 @@ static void radio_task(void *arg) {
       vTaskDelay(pdMS_TO_TICKS(RADIO_RETRY_DELAY_MS));
       continue;
     }
-
-    if (audio_beep_init() != ESP_OK) {
-      // Without this check the radio "played" into a closed codec: silent, but
-      // reported as playing.
-      ESP_LOGE(TAG, "Audio output unavailable");
-      heap_diag("radio audio init failed");
-      esp_http_client_close(client);
-      esp_http_client_cleanup(client);
-      audio_failed = true;
-      if (++failures >= RADIO_MAX_RETRIES) { gave_up = true; break; }
-      vTaskDelay(pdMS_TO_TICKS(RADIO_RETRY_DELAY_MS));
-      continue;
-    }
-    heap_diag("radio audio up");
     audio_beep_set_volume(s_volume);
     mp3dec_init(dec);
     int mp3_buf_len = 0;
