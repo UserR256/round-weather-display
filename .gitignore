@@ -70,3 +70,6 @@ ui_bugs/
 .vscode/settings.json
 /targets/esp32-p4/.vscode
 targets/esp32-p4/.clangd
+
+# Hardware designs (cases, STL, OpenSCAD) are kept out of this repository
+hardware/
