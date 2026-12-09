@@ -28,6 +28,9 @@
 #include "heap_diag.h"
 #include "i18n.h"
 #include "message_service.h"
+#include "radio_stations.h"
+#include "radio_web.h"
+#include "settings_web.h"
 #include "weather_client.h"
 
 static const char *TAG = "rwd_esp32_p4";
@@ -226,6 +229,11 @@ static void ui_heartbeat_task(void *arg)
     }
 
     audio_alarm_check();
+
+    static const char *const radio_names[] = { "off", "connecting", "playing", "failed", "audio_failed" };
+    const radio_state_t radio_state = audio_radio_get_state();
+    heap_diag_periodic(uptime_seconds,
+                       (size_t) radio_state < sizeof(radio_names) / sizeof(radio_names[0]) ? radio_names[radio_state] : "?");
   }
 }
 
@@ -379,6 +387,7 @@ static void weather_service_task(void *arg)
     );
 
     app_weather_snapshot_t weather_snapshot = {0};
+    heap_diag("before weather fetch");
     esp_err_t weather_err = weather_client_fetch(&s_device_config, &weather_snapshot);
     if (weather_err != ESP_OK) {
       bool had_previous_weather = runtime_state_has_valid_weather();
@@ -426,7 +435,14 @@ void app_main(void)
   runtime_state_seed();
   ESP_ERROR_CHECK(connectivity_prepare_runtime());
   ESP_ERROR_CHECK(message_service_init(&s_device_config));
+  ESP_ERROR_CHECK(radio_stations_init());   /* before audio_alarm_init: it clamps the saved station index */
   ESP_ERROR_CHECK(audio_alarm_init());
+  if (radio_web_register(message_service_http_server()) != ESP_OK) {
+    ESP_LOGW(TAG, "Radio web API unavailable");   /* not fatal: the clock and radio still work */
+  }
+  if (settings_web_register(message_service_http_server(), &s_device_config) != ESP_OK) {
+    ESP_LOGW(TAG, "Settings web API unavailable");
+  }
   heap_diag("after audio_alarm_init");
 
   ESP_LOGI(

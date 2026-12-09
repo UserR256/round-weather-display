@@ -9,6 +9,7 @@ idf_component_register(
   SRCS
     ${APP_ASSET_SOURCES}
     "main.c"
+    "night_schedule.c"
     "app_benchmark.c"
     "app_parity_lab.c"
     "app_ui.c"
@@ -22,6 +23,9 @@ idf_component_register(
     "location_lookup.c"
     "location_scoring.c"
     "message_service.c"
+    "radio_stations.c"
+    "radio_web.c"
+    "settings_web.c"
     "storm_conditions.c"
     "timezone_table.c"
     "weather_client.c"
@@ -29,7 +33,7 @@ idf_component_register(
   INCLUDE_DIRS
     "."
   EMBED_TXTFILES
-    "web/messages.html"
+    "web/index.html"
   REQUIRES
     nvs_flash
     esp_event
