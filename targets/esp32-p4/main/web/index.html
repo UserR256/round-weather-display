@@ -431,6 +431,10 @@
       gap: 14px;
     }
 
+    .time-pair[hidden] {
+      display: none;
+    }
+
     input[type="range"] {
       padding: 0;
       background: transparent;
@@ -574,6 +578,14 @@
           <span>Dim the display at night</span>
           <label class="switch"><input id="set-night-shift" type="checkbox" aria-label="Night shift" /><span></span></label>
         </div>
+        <div class="setting-row">
+          <span>Schedule</span>
+          <div class="segmented" data-setting="nightShiftMode">
+            <button type="button" data-value="times">Fixed times</button>
+            <button type="button" data-value="sun">Sunset to sunrise</button>
+          </div>
+        </div>
+        <p class="field-hint" id="set-night-mode-hint"></p>
         <div class="time-pair" id="set-night-times">
           <label class="field">
             <span>From</span>
@@ -584,6 +596,11 @@
             <input id="set-night-end" type="time" />
           </label>
         </div>
+        <label class="field" id="set-night-brightness-field">
+          <span>Brightness at night <span id="set-night-brightness-value"></span></span>
+          <input id="set-night-brightness" type="range" min="0" max="100" step="1" />
+        </label>
+        <p class="field-hint">At night the screen turns amber (no blue light) and the backlight drops to this level. 0 turns it off; touching the screen lights it up for a few seconds.</p>
 
         <h3>House messages</h3>
         <div class="setting-row">
@@ -1259,8 +1276,10 @@
         location: document.getElementById('set-location').value.trim(),
         units: segmentedValue(settingGroup('units')),
         nightShift: document.getElementById('set-night-shift').checked,
+        nightShiftMode: segmentedValue(settingGroup('nightShiftMode')),
         nightShiftStart: document.getElementById('set-night-start').value,
         nightShiftEnd: document.getElementById('set-night-end').value,
+        nightBrightness: Number(document.getElementById('set-night-brightness').value),
         messageSharing: segmentedValue(settingGroup('messageSharing')),
         deviceId: document.getElementById('set-device-id').value.trim()
       };
@@ -1275,8 +1294,10 @@
       document.getElementById('set-location').value = data.location || '';
       setSegmentedValue(settingGroup('units'), data.units);
       document.getElementById('set-night-shift').checked = !!data.nightShift;
+      setSegmentedValue(settingGroup('nightShiftMode'), data.nightShiftMode || 'times');
       document.getElementById('set-night-start').value = data.nightShiftStart || '22:00';
       document.getElementById('set-night-end').value = data.nightShiftEnd || '06:00';
+      document.getElementById('set-night-brightness').value = data.nightBrightness != null ? data.nightBrightness : 10;
       setSegmentedValue(settingGroup('messageSharing'), data.messageSharing);
       document.getElementById('set-device-id').value = data.deviceId || '';
       document.getElementById('set-wifi-ssid').textContent = data.wifiSsid || 'Not set up';
@@ -1305,7 +1326,14 @@
     function refreshSettingsForm() {
       var form = readSettingsForm();
       document.getElementById('set-leading-zero-row').hidden = form.timeFormat !== '12';
+      var sunMode = form.nightShiftMode === 'sun';
+      document.getElementById('set-night-times').hidden = sunMode;
       document.getElementById('set-night-times').style.opacity = form.nightShift ? '1' : '0.45';
+      document.getElementById('set-night-mode-hint').textContent = sunMode
+        ? 'Starts at sunset and is fully on by the end of dusk; fades out again from dawn to sunrise. Uses the clock\'s location.'
+        : 'Fades in over 30 minutes from the start time and out over the 30 minutes before the end time.';
+      document.getElementById('set-night-brightness-field').style.opacity = form.nightShift ? '1' : '0.45';
+      document.getElementById('set-night-brightness-value').textContent = '(' + form.nightBrightness + '%)';
       var dirty = Object.keys(changedSettings()).length > 0;
       document.getElementById('settings-save').disabled = !dirty || settings.restarting;
       document.getElementById('settings-revert').disabled = !dirty || settings.restarting;

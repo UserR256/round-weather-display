@@ -77,3 +77,5 @@ CONFIG_LV_USE_QRCODE=y
 CONFIG_MBEDTLS_HARDWARE_AES=n
 # TLS record buffers (~20 KB per connection) in PSRAM instead of internal RAM.
 CONFIG_MBEDTLS_EXTERNAL_MEM_ALLOC=y
+# Night shift turns the settings menu amber with an LVGL colour filter.
+CONFIG_LV_USE_COLOR_FILTER=y
