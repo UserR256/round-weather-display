@@ -21,6 +21,7 @@
 #include "app_parity_lab.h"
 #include "app_ui.h"
 #include "app_ui_alarm.h"
+#include "app_ui_device.h"
 #include "audio_alarm.h"
 #include "bsp_shims.h"
 #include "connectivity.h"
@@ -30,6 +31,7 @@
 #include "message_service.h"
 #include "radio_stations.h"
 #include "radio_web.h"
+#include "device_discovery.h"
 #include "settings_web.h"
 #include "weather_client.h"
 
@@ -210,6 +212,10 @@ static void ui_heartbeat_task(void *arg)
     static app_runtime_state_t runtime_snapshot;
     runtime_state_snapshot(&runtime_snapshot);
 
+    /* Holding BOOT for DEVICE_RESET_HOLD_S erases all settings (also when the
+     * screen is unusable); the screen shows a countdown while it is held. */
+    const uint32_t reset_held_s = device_reset_button_poll();
+
     esp_err_t lock_err = bsp_display_lock(UI_HEARTBEAT_LOCK_TIMEOUT_MS);
     if (lock_err == ESP_OK) {
       app_ui_update_runtime(&s_device_config, &runtime_snapshot, uptime_seconds);
@@ -222,6 +228,8 @@ static void ui_heartbeat_task(void *arg)
         hide_alarm_ring_popup();
         s_popup_visible = false;
       }
+
+      update_reset_countdown(reset_held_s);
 
       bsp_display_unlock();
     } else {
@@ -328,6 +336,7 @@ static void weather_service_task(void *arg)
 
       ESP_LOGI(TAG, "Wi-Fi association completed");
       heap_diag("after Wi-Fi up");
+      discovery_start_mdns(&s_device_config);   /* http://weerklok-<room>.local/ */
       time_synced = connectivity_is_time_valid();
     }
 
