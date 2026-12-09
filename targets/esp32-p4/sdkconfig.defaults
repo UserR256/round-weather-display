@@ -69,6 +69,11 @@ CONFIG_LV_FONT_MONTSERRAT_32=y
 CONFIG_LV_FONT_MONTSERRAT_48=y
 # QR code with the web page address (Settings > Web Page)
 CONFIG_LV_USE_QRCODE=y
+# mDNS (http://weerklok-<room>.local/) in PSRAM: its task stack and records
+# would otherwise take internal RAM that the radio's I2S DMA buffers need
+# ("i2s_alloc_dma_desc: allocate DMA buffer failed" when the radio starts).
+CONFIG_MDNS_TASK_CREATE_FROM_SPIRAM=y
+CONFIG_MDNS_MEMORY_ALLOC_SPIRAM=y
 # TLS while the radio plays. The I2S DMA buffers take ~16 KB of DMA-capable
 # internal RAM; the hardware AES engine then cannot get its own DMA bounce
 # buffer ("esp-aes: Failed to allocate memory for start alignment buffer",
