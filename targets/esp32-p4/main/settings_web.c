@@ -298,18 +298,50 @@ invalid:
 #undef TAKE
 
 // --- /api/alarm --------------------------------------------------------------
+//
+// GET  -> { "alarms": [ { "enabled", "hour", "minute", "days", "type" } x ALARM_COUNT ],
+//           "snoozeMinutes", "volume", "ringing", "ringingIndex", "snoozing",
+//           "next": { "index", "minutes" } | null }
+//         days: bit 0 = Monday ... bit 6 = Sunday, 0 = once.
+// POST -> any of: "alarms" (array, position = alarm; fields left out keep their
+//         value), "snoozeMinutes", "volume". The old single-alarm fields
+//         ("enabled", "hour", "minute", "type" at the top level) still work and
+//         address alarm 1. Everything is validated before anything is applied.
 
 static cJSON *alarm_to_json(void) {
-  alarm_config_t alarm;
-  audio_alarm_get(&alarm);
   cJSON *json = cJSON_CreateObject();
   if (json == NULL) return NULL;
-  cJSON_AddBoolToObject(json, "enabled", alarm.enabled);
-  cJSON_AddNumberToObject(json, "hour", alarm.hour);
-  cJSON_AddNumberToObject(json, "minute", alarm.minute);
-  cJSON_AddStringToObject(json, "type", alarm.type == ALARM_TYPE_RADIO ? "radio" : "beep");
+  cJSON *list = cJSON_AddArrayToObject(json, "alarms");
+  for (size_t i = 0; list != NULL && i < ALARM_COUNT; i++) {
+    alarm_config_t alarm;
+    audio_alarm_get(i, &alarm);
+    cJSON *item = cJSON_CreateObject();
+    if (item == NULL) break;
+    cJSON_AddBoolToObject(item, "enabled", alarm.enabled);
+    cJSON_AddNumberToObject(item, "hour", alarm.hour);
+    cJSON_AddNumberToObject(item, "minute", alarm.minute);
+    cJSON_AddNumberToObject(item, "days", alarm.days);
+    cJSON_AddStringToObject(item, "type", alarm.type == ALARM_TYPE_RADIO ? "radio" : "beep");
+    cJSON_AddItemToArray(list, item);
+  }
+  cJSON_AddNumberToObject(json, "snoozeMinutes", audio_alarm_get_snooze_minutes());
+  cJSON_AddNumberToObject(json, "snoozeMin", ALARM_SNOOZE_MIN_MINUTES);
+  cJSON_AddNumberToObject(json, "snoozeMax", ALARM_SNOOZE_MAX_MINUTES);
   cJSON_AddNumberToObject(json, "volume", audio_alarm_get_volume());
   cJSON_AddBoolToObject(json, "ringing", audio_alarm_is_ringing());
+  cJSON_AddNumberToObject(json, "ringingIndex", audio_alarm_ringing_index());
+  cJSON_AddBoolToObject(json, "snoozing", audio_alarm_is_snoozing());
+  int minutes = -1;
+  int next = audio_alarm_next(&minutes);
+  if (next >= 0) {
+    cJSON *n = cJSON_AddObjectToObject(json, "next");
+    if (n != NULL) {
+      cJSON_AddNumberToObject(n, "index", next);
+      cJSON_AddNumberToObject(n, "minutes", minutes);
+    }
+  } else {
+    cJSON_AddNullToObject(json, "next");
+  }
   return json;
 }
 
@@ -317,62 +349,106 @@ static esp_err_t alarm_get_handler(httpd_req_t *req) {
   return send_json(req, "200 OK", alarm_to_json());
 }
 
+// Applies the fields present in `obj` onto `alarm`. Returns NULL or an error.
+static const char *take_alarm_fields(const cJSON *obj, alarm_config_t *alarm, bool *changed) {
+  if (!cJSON_IsObject(obj)) return "Each alarm must be an object";
+  const cJSON *item = cJSON_GetObjectItemCaseSensitive(obj, "enabled");
+  if (item != NULL) {
+    if (!cJSON_IsBool(item)) return "enabled must be true or false";
+    alarm->enabled = cJSON_IsTrue(item);
+    *changed = true;
+  }
+  item = cJSON_GetObjectItemCaseSensitive(obj, "hour");
+  if (item != NULL) {
+    if (!cJSON_IsNumber(item) || item->valueint < 0 || item->valueint > 23) return "Hour must be 0-23";
+    alarm->hour = (uint8_t) item->valueint;
+    *changed = true;
+  }
+  item = cJSON_GetObjectItemCaseSensitive(obj, "minute");
+  if (item != NULL) {
+    if (!cJSON_IsNumber(item) || item->valueint < 0 || item->valueint > 59) return "Minute must be 0-59";
+    alarm->minute = (uint8_t) item->valueint;
+    *changed = true;
+  }
+  item = cJSON_GetObjectItemCaseSensitive(obj, "days");
+  if (item != NULL) {
+    if (!cJSON_IsNumber(item) || item->valueint < 0 || item->valueint > (int) ALARM_DAYS_ALL) return "Days must be 0-127";
+    alarm->days = (uint8_t) item->valueint;
+    *changed = true;
+  }
+  item = cJSON_GetObjectItemCaseSensitive(obj, "type");
+  if (item != NULL) {
+    if (!cJSON_IsString(item)) return "Type must be beep or radio";
+    if (strcasecmp(item->valuestring, "radio") == 0) alarm->type = ALARM_TYPE_RADIO;
+    else if (strcasecmp(item->valuestring, "beep") == 0) alarm->type = ALARM_TYPE_BEEP;
+    else return "Type must be beep or radio";
+    *changed = true;
+  }
+  return NULL;
+}
+
 static esp_err_t alarm_post_handler(httpd_req_t *req) {
   cJSON *body = read_json_body(req);
   if (body == NULL) return ESP_OK;
 
-  alarm_config_t alarm;
-  audio_alarm_get(&alarm);
-  bool alarm_changed = false;
+  alarm_config_t alarms[ALARM_COUNT];
+  bool changed[ALARM_COUNT] = { false };
+  for (size_t i = 0; i < ALARM_COUNT; i++) audio_alarm_get(i, &alarms[i]);
+  const char *problem = NULL;
 
-  const cJSON *item = cJSON_GetObjectItemCaseSensitive(body, "enabled");
-  if (cJSON_IsBool(item)) { alarm.enabled = cJSON_IsTrue(item); alarm_changed = true; }
+  const cJSON *list = cJSON_GetObjectItemCaseSensitive(body, "alarms");
+  if (list != NULL) {
+    if (!cJSON_IsArray(list) || cJSON_GetArraySize(list) > ALARM_COUNT) {
+      problem = "Too many alarms in the list";
+    } else {
+      size_t i = 0;
+      const cJSON *entry = NULL;
+      cJSON_ArrayForEach(entry, list) {
+        problem = take_alarm_fields(entry, &alarms[i], &changed[i]);
+        if (problem != NULL) break;
+        i++;
+      }
+    }
+  }
+  if (problem == NULL) {
+    problem = take_alarm_fields(body, &alarms[0], &changed[0]);   // legacy top-level fields
+  }
 
-  item = cJSON_GetObjectItemCaseSensitive(body, "hour");
-  if (item != NULL) {
-    if (!cJSON_IsNumber(item) || item->valueint < 0 || item->valueint > 23) {
-      cJSON_Delete(body);
-      return send_error(req, "400 Bad Request", "Hour must be 0-23");
+  int snooze = -1;
+  const cJSON *item = cJSON_GetObjectItemCaseSensitive(body, "snoozeMinutes");
+  if (problem == NULL && item != NULL) {
+    if (!cJSON_IsNumber(item) || item->valueint < ALARM_SNOOZE_MIN_MINUTES || item->valueint > ALARM_SNOOZE_MAX_MINUTES) {
+      problem = "Snooze must be 1-30 minutes";
+    } else {
+      snooze = item->valueint;
     }
-    alarm.hour = (uint8_t) item->valueint;
-    alarm_changed = true;
   }
-  item = cJSON_GetObjectItemCaseSensitive(body, "minute");
-  if (item != NULL) {
-    if (!cJSON_IsNumber(item) || item->valueint < 0 || item->valueint > 59) {
-      cJSON_Delete(body);
-      return send_error(req, "400 Bad Request", "Minute must be 0-59");
-    }
-    alarm.minute = (uint8_t) item->valueint;
-    alarm_changed = true;
-  }
-  item = cJSON_GetObjectItemCaseSensitive(body, "type");
-  if (cJSON_IsString(item)) {
-    if (strcasecmp(item->valuestring, "radio") == 0) alarm.type = ALARM_TYPE_RADIO;
-    else if (strcasecmp(item->valuestring, "beep") == 0) alarm.type = ALARM_TYPE_BEEP;
-    else { cJSON_Delete(body); return send_error(req, "400 Bad Request", "Type must be beep or radio"); }
-    alarm_changed = true;
-  }
-  item = cJSON_GetObjectItemCaseSensitive(body, "volume");
   int volume = -1;
-  if (item != NULL) {
+  item = cJSON_GetObjectItemCaseSensitive(body, "volume");
+  if (problem == NULL && item != NULL) {
     if (!cJSON_IsNumber(item) || item->valueint < 0 || item->valueint > 100) {
-      cJSON_Delete(body);
-      return send_error(req, "400 Bad Request", "Volume must be 0-100");
+      problem = "Volume must be 0-100";
+    } else {
+      volume = item->valueint;
     }
-    volume = item->valueint;
   }
   cJSON_Delete(body);
+  if (problem != NULL) return send_error(req, "400 Bad Request", problem);
 
-  if (alarm_changed && audio_alarm_set(&alarm) != ESP_OK) {
-    return send_error(req, "500 Internal Server Error", "Saving the alarm failed");
+  for (size_t i = 0; i < ALARM_COUNT; i++) {
+    if (!changed[i]) continue;
+    if (audio_alarm_set(i, &alarms[i]) != ESP_OK) {
+      return send_error(req, "500 Internal Server Error", "Saving the alarm failed");
+    }
+    ESP_LOGI(TAG, "Alarm %u set from the web page: %02u:%02u days 0x%02x %s %s", (unsigned) (i + 1),
+             alarms[i].hour, alarms[i].minute, alarms[i].days,
+             alarms[i].enabled ? "ON" : "OFF", alarms[i].type == ALARM_TYPE_RADIO ? "RADIO" : "BEEP");
+  }
+  if (snooze >= 0 && audio_alarm_set_snooze_minutes((uint8_t) snooze) != ESP_OK) {
+    return send_error(req, "500 Internal Server Error", "Saving the snooze time failed");
   }
   if (volume >= 0) {
     audio_alarm_set_volume((uint8_t) volume, true);   // the arc on the screen follows within a second
-  }
-  if (alarm_changed) {
-    ESP_LOGI(TAG, "Alarm set from the web page: %02u:%02u %s %s", alarm.hour, alarm.minute,
-             alarm.enabled ? "ON" : "OFF", alarm.type == ALARM_TYPE_RADIO ? "RADIO" : "BEEP");
   }
   return send_json(req, "200 OK", alarm_to_json());
 }

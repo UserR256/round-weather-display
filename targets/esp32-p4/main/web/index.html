@@ -449,7 +449,91 @@
       margin-top: 20px;
     }
 
+    /* --- Alarms ---------------------------------------------------------- */
+    .alarm-list {
+      display: grid;
+      gap: 12px;
+      margin-bottom: 18px;
+    }
+
+    .alarm-item {
+      display: grid;
+      gap: 12px;
+      padding: 14px;
+      border-radius: 18px;
+      background: rgba(255, 255, 255, 0.05);
+      box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.05);
+    }
+
+    .alarm-item.is-off .alarm-body {
+      opacity: 0.45;
+    }
+
+    .alarm-head {
+      display: grid;
+      grid-template-columns: minmax(0, 1fr) auto;
+      align-items: center;
+      gap: 12px;
+    }
+
+    .alarm-title {
+      font-size: 17px;
+      font-weight: 650;
+    }
+
+    .alarm-body {
+      display: grid;
+      gap: 10px;
+    }
+
+    .alarm-row {
+      display: grid;
+      grid-template-columns: 130px minmax(0, 1fr);
+      align-items: center;
+      gap: 12px;
+    }
+
+    .alarm-row input[type="time"] {
+      padding: 10px 12px;
+    }
+
+    .day-chips {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+    }
+
+    .day-chips button {
+      border: 0;
+      border-radius: 999px;
+      min-width: 44px;
+      padding: 8px 10px;
+      background: rgba(255, 255, 255, 0.08);
+      color: rgba(230, 239, 250, 0.72);
+      font-weight: 600;
+    }
+
+    .day-chips button[aria-pressed="true"] {
+      background: rgba(107, 155, 255, 0.9);
+      color: white;
+    }
+
+    .alarm-days-hint {
+      font-size: 14px;
+      color: rgba(224, 234, 247, 0.6);
+    }
+
+    .alarm-next {
+      margin: 0 0 16px;
+      font-size: 15px;
+      color: rgba(232, 239, 251, 0.8);
+    }
+
     @media (max-width: 480px) {
+      .alarm-row {
+        grid-template-columns: minmax(0, 1fr);
+      }
+
       .field-row,
       .radio-search-row,
       .time-pair {
@@ -552,12 +636,13 @@
           <label class="switch"><input id="set-leading-zero" type="checkbox" aria-label="Leading zero" /><span></span></label>
         </div>
         <div class="setting-row">
-          <span>Language on the clock</span>
-          <div class="segmented" data-setting="language">
-            <button type="button" data-value="nl">Nederlands</button>
+          <span>Language</span>
+          <div class="segmented" data-setting="language" data-no-i18n>
             <button type="button" data-value="en">English</button>
+            <button type="button" data-value="nl">Nederlands</button>
           </div>
         </div>
+        <p class="field-hint">Used on the clock and on this page.</p>
 
         <h3>Weather</h3>
         <label class="field">
@@ -635,32 +720,22 @@
       </section>
 
       <section class="card" id="alarm-panel">
-        <h2>Alarm</h2>
+        <h2>Alarms</h2>
+        <p class="alarm-next" id="alarm-next"></p>
+        <div class="alarm-list" id="alarm-list"></div>
+        <p class="field-hint">Radio plays the station selected in the Radio tab. With no day selected, an alarm rings once and then switches itself off.</p>
         <div class="setting-row">
-          <span>Alarm on</span>
-          <label class="switch"><input id="alarm-enabled" type="checkbox" aria-label="Alarm on" /><span></span></label>
+          <span>Snooze</span>
+          <select id="alarm-snooze" style="width: auto;"></select>
         </div>
-        <div class="field-row">
-          <label class="field">
-            <span>Time</span>
-            <input id="alarm-time" type="time" />
-          </label>
-          <div class="field">
-            <span>Sound</span>
-            <div class="segmented" data-alarm="type">
-              <button type="button" data-value="beep">Beep</button>
-              <button type="button" data-value="radio">Radio</button>
-            </div>
-          </div>
-        </div>
-        <p class="field-hint">Radio plays the station selected in the Radio tab.</p>
         <label class="field">
           <span>Volume <span id="alarm-volume-value"></span></span>
           <input id="alarm-volume" type="range" min="0" max="100" step="1" />
         </label>
         <p class="field-hint">Volume applies straight away, also to the radio.</p>
         <div class="card-footer">
-          <button id="alarm-save" class="primary-button" disabled>Save alarm</button>
+          <button id="alarm-save" class="primary-button" disabled>Save alarms</button>
+          <button id="alarm-revert" class="secondary-button" disabled>Undo changes</button>
         </div>
         <div id="alarm-status" class="compose-status" aria-live="polite"></div>
       </section>
@@ -671,6 +746,17 @@
         <h2>Radio Stations</h2>
         <p class="radio-hint">Only MP3 streams play on the clock. Changes take effect after "Save list".</p>
         <div id="radio-list" class="radio-list"></div>
+        <div class="setting-row" id="radio-sleep-row" hidden>
+          <span>Sleep timer <span id="radio-sleep-left"></span></span>
+          <select id="radio-sleep" style="width: auto;">
+            <option value="0">Off</option>
+            <option value="15">15 min</option>
+            <option value="30">30 min</option>
+            <option value="45">45 min</option>
+            <option value="60">60 min</option>
+            <option value="90">90 min</option>
+          </select>
+        </div>
         <div class="radio-actions">
           <button id="radio-save" class="primary-button" disabled>Save list</button>
           <button id="radio-stop" class="secondary-button">Stop radio</button>
@@ -714,11 +800,264 @@
   </main>
 
   <script>
+    /* --- Language -------------------------------------------------------- */
+    /* The page uses the clock's language (Settings -> Language). English is
+       the text in this file and the default; NL maps English -> Dutch. A
+       missing translation simply shows the English text. Static text in the
+       HTML is translated by walking the page once the language is known;
+       text built in code goes through t(). */
+    var LANG = 'en';
+    var NL = {
+      "Clock": "Klok",
+      "Sections": "Onderdelen",
+      "Messages": "Berichten",
+      "Settings": "Instellingen",
+      "Radio": "Radio",
+      "New Message": "Nieuw bericht",
+      "Message": "Bericht",
+      "Dinner is Ready": "Het eten is klaar",
+      "Sender": "Afzender",
+      "Alex": "Sam",
+      "Target": "Ontvanger",
+      "Priority": "Prioriteit",
+      "Normal": "Normaal",
+      "Important": "Belangrijk",
+      "Expires": "Verloopt",
+      "Send Message": "Bericht versturen",
+      "Active Messages": "Actieve berichten",
+      "Room name": "Naam van de kamer",
+      "Home screen": "Startscherm",
+      "Digital": "Digitaal",
+      "Analog": "Analoog",
+      "Time format": "Tijdnotatie",
+      "24-hour": "24-uurs",
+      "12-hour": "12-uurs",
+      "Leading zero (09:30)": "Voorloopnul (09:30)",
+      "Leading zero": "Voorloopnul",
+      "Language": "Taal",
+      "Used on the clock and on this page.": "Geldt voor de klok en voor deze pagina.",
+      "Weather": "Weer",
+      "Location": "Locatie",
+      "Amsterdam, Netherlands": "Amsterdam, Nederland",
+      "Units": "Eenheden",
+      "Metric": "Metrisch",
+      "Imperial": "Imperiaal",
+      "Night shift": "Nachtstand",
+      "Dim the display at night": "Scherm 's nachts dimmen",
+      "Schedule": "Schema",
+      "Fixed times": "Vaste tijden",
+      "Sunset to sunrise": "Zonsondergang tot zonsopgang",
+      "From": "Van",
+      "Until": "Tot",
+      "Brightness at night": "Helderheid 's nachts",
+      "At night the screen turns amber (no blue light) and the backlight drops to this level. 0 turns it off; touching the screen lights it up for a few seconds.": "'s Nachts wordt het scherm amber (geen blauw licht) en zakt de verlichting naar dit niveau. Bij 0 gaat de verlichting uit; als je het scherm aanraakt, gaat het een paar seconden aan.",
+      "House messages": "Huisberichten",
+      "Messages between clocks": "Berichten tussen klokken",
+      "This clock": "Deze klok",
+      "Shared": "Gedeeld",
+      "Device ID": "Apparaat-ID",
+      "Must be unique per clock when messages are shared. Letters, digits, - _ and . only.": "Moet per klok uniek zijn als berichten gedeeld worden. Alleen letters, cijfers, - _ en .",
+      "Wi-Fi": "Wifi",
+      "Network": "Netwerk",
+      "Address of this page": "Adres van deze pagina",
+      "Change the Wi-Fi network on the clock itself, so you can't lock yourself out of this page. A factory reset is under Settings on the clock.": "Wijzig het wifinetwerk op de klok zelf, zodat je jezelf niet buitensluit van deze pagina. Fabrieksinstellingen vind je onder Instellingen op de klok.",
+      "Save & restart": "Opslaan en herstarten",
+      "Undo changes": "Wijzigingen ongedaan maken",
+      "Alarms": "Wekkers",
+      "Radio plays the station selected in the Radio tab. With no day selected, an alarm rings once and then switches itself off.": "Radio speelt de zender die op het tabblad Radio gekozen is. Zonder gekozen dag gaat een wekker één keer af en schakelt zichzelf daarna uit.",
+      "Snooze": "Snooze",
+      "Volume": "Volume",
+      "Volume applies straight away, also to the radio.": "Het volume geldt meteen, ook voor de radio.",
+      "Save alarms": "Wekkers opslaan",
+      "Radio Stations": "Radiozenders",
+      "Only MP3 streams play on the clock. Changes take effect after \"Save list\".": "De klok speelt alleen MP3-streams af. Wijzigingen gelden na \"Lijst opslaan\".",
+      "Sleep timer": "Slaaptimer",
+      "Off": "Uit",
+      "15 min": "15 min",
+      "30 min": "30 min",
+      "45 min": "45 min",
+      "60 min": "60 min",
+      "90 min": "90 min",
+      "Save list": "Lijst opslaan",
+      "Stop radio": "Radio stoppen",
+      "Restore defaults": "Standaardzenders terugzetten",
+      "Find stations": "Zenders zoeken",
+      "Station name (optional)": "Naam van de zender (optioneel)",
+      "Any country": "Alle landen",
+      "Netherlands": "Nederland",
+      "Belgium": "België",
+      "Germany": "Duitsland",
+      "United Kingdom": "Verenigd Koninkrijk",
+      "United States": "Verenigde Staten",
+      "France": "Frankrijk",
+      "Spain": "Spanje",
+      "Italy": "Italië",
+      "Austria": "Oostenrijk",
+      "Switzerland": "Zwitserland",
+      "Search": "Zoeken",
+      "Pick a country without a name to see its most popular stations. Results come from radio-browser.info.": "Kies een land zonder naam voor de populairste zenders daar. De resultaten komen van radio-browser.info.",
+      "Add a stream manually": "Zelf een stream toevoegen",
+      "Name": "Naam",
+      "My station": "Mijn zender",
+      "Stream URL": "Stream-URL",
+      "Add to list": "Aan lijst toevoegen",
+      "No active messages.": "Geen actieve berichten.",
+      "All clocks": "Alle klokken",
+      "from {name}": "van {name}",
+      "Deactivate": "Uitzetten",
+      "No stations yet. Search or add one below.": "Nog geen zenders. Zoek of voeg er hieronder een toe.",
+      "Save the list first": "Sla eerst de lijst op",
+      "Play on the clock": "Afspelen op de klok",
+      "Move up": "Omhoog",
+      "Move down": "Omlaag",
+      "Remove": "Verwijderen",
+      "Save list ({n}/{max})": "Lijst opslaan ({n}/{max})",
+      "Saved": "Opgeslagen",
+      "({m} min left)": "(nog {m} min)",
+      "The URL is longer than {n} characters.": "De URL is langer dan {n} tekens.",
+      "The list is full ({n} stations).": "De lijst is vol ({n} zenders).",
+      "{name} is already in the list.": "{name} staat al in de lijst.",
+      "Added {name}. Don’t forget to save.": "{name} toegevoegd. Vergeet niet op te slaan.",
+      "Add": "Toevoegen",
+      "Replace the list with the built-in default stations?": "De lijst vervangen door de ingebouwde standaardzenders?",
+      "Not set up": "Niet ingesteld",
+      "Timezone {tz}": "Tijdzone {tz}",
+      "No location set yet.": "Nog geen locatie ingesteld.",
+      "Starts at sunset and is fully on by the end of dusk; fades out again from dawn to sunrise. Uses the clock's location.": "Begint bij zonsondergang en is volledig aan aan het eind van de schemering; verdwijnt weer geleidelijk van dageraad tot zonsopgang. Gebruikt de locatie van de klok.",
+      "Fades in over 30 minutes from the start time and out over the 30 minutes before the end time.": "Komt in 30 minuten op vanaf de begintijd en verdwijnt in de 30 minuten voor de eindtijd.",
+      "Save these settings? The clock restarts to apply them (about 20 seconds).": "Deze instellingen opslaan? De klok start opnieuw om ze toe te passen (ongeveer 20 seconden).",
+      "Once": "Eenmalig",
+      "Every day": "Elke dag",
+      "Weekdays": "Werkdagen",
+      "Weekend": "Weekend",
+      "Alarm {n}": "Wekker {n}",
+      "Alarm {n} on": "Wekker {n} aan",
+      "Time": "Tijd",
+      "Beep": "Piep",
+      "No alarm is on.": "Er staat geen wekker aan.",
+      "today": "vandaag",
+      "tomorrow": "morgen",
+      "in {m} min": "over {m} min",
+      "in {h} h {m} min": "over {h} u {m} min",
+      "Next: alarm {n}, {when} at {time} ({in}).": "Volgende: wekker {n}, {when} om {time} ({in}).",
+      "{m} min": "{m} min",
+      "Alarm {n} is ringing right now.": "Wekker {n} gaat nu af.",
+      "An alarm is snoozing.": "Er staat een wekker op snooze.",
+      "Failed to deactivate message": "Bericht uitzetten mislukt",
+      "Failed to load active messages": "Actieve berichten laden mislukt",
+      "Message sent.": "Bericht verstuurd.",
+      "Failed to send message": "Bericht versturen mislukt",
+      "Give the station a name.": "Geef de zender een naam.",
+      "Could not load the station list.": "De zenderlijst kon niet worden geladen.",
+      "Saved. The clock uses the new list now.": "Opgeslagen. De klok gebruikt nu de nieuwe lijst.",
+      "Enter a name or pick a country.": "Vul een naam in of kies een land.",
+      "Searching…": "Zoeken…",
+      "No MP3 stations found.": "Geen MP3-zenders gevonden.",
+      "Search is unavailable right now. You can still add a stream URL manually.": "Zoeken lukt nu niet. Je kunt wel zelf een stream-URL toevoegen.",
+      "Default stations restored.": "Standaardzenders teruggezet.",
+      "Could not load the settings.": "De instellingen konden niet worden geladen.",
+      "Device ID: use letters, digits, - _ and . only.": "Apparaat-ID: alleen letters, cijfers, - _ en .",
+      "Looking up the location…": "Locatie opzoeken…",
+      "Saving…": "Opslaan…",
+      "Saved. The clock is restarting…": "Opgeslagen. De klok start opnieuw…",
+      "Saved and applied.": "Opgeslagen en toegepast.",
+      "The clock has not come back yet. Reload this page in a moment.": "De klok is nog niet terug. Laad deze pagina zo opnieuw.",
+      "Could not load the alarms.": "De wekkers konden niet worden geladen.",
+      "Alarms saved.": "Wekkers opgeslagen.",
+      "Saving failed": "Opslaan mislukt",
+      "Could not start the radio": "De radio kon niet starten",
+      "Could not stop the radio": "De radio kon niet stoppen",
+      "Reset failed": "Terugzetten mislukt",
+      "Could not set the sleep timer": "De slaaptimer kon niet worden ingesteld",
+      "Could not set the volume": "Het volume kon niet worden ingesteld",
+      "The URL must start with http:// or https:// and contain no spaces.": "De URL moet beginnen met http:// of https:// en mag geen spaties bevatten.",
+      "HLS streams (.m3u8) do not play on the clock.": "HLS-streams (.m3u8) spelen niet af op de klok.",
+      "This is a playlist file; use the stream URL inside it, or find the station via search.": "Dit is een afspeellijst; gebruik de stream-URL die erin staat, of zoek de zender op.",
+      "Connecting…": "Verbinden…",
+      "Playing": "Speelt",
+      "Stream unavailable": "Stream niet beschikbaar",
+      "Audio unavailable": "Audio niet beschikbaar",
+      "Mo": "Ma",
+      "Tu": "Di",
+      "We": "Wo",
+      "Th": "Do",
+      "Fr": "Vr",
+      "Sa": "Za",
+      "Su": "Zo",
+      "Monday": "maandag",
+      "Tuesday": "dinsdag",
+      "Wednesday": "woensdag",
+      "Thursday": "donderdag",
+      "Friday": "vrijdag",
+      "Saturday": "zaterdag",
+      "Sunday": "zondag",
+      "The clock is restarting": "De klok start opnieuw",
+      "Start the radio first": "Zet eerst de radio aan",
+      "The alarm is using the audio right now": "De wekker gebruikt nu het geluid",
+      "Radio is still stopping, try again": "De radio stopt nog, probeer het opnieuw",
+      "No stations": "Geen zenders",
+      "No such station": "Deze zender bestaat niet",
+      "Location not found. Try \"City, Country\".": "Locatie niet gevonden. Probeer \"Plaats, Land\".",
+      "Location: no internet connection for the lookup": "Locatie: geen internetverbinding om op te zoeken",
+      "Location: enter a city, like Amsterdam": "Locatie: vul een plaats in, bijvoorbeeld Amsterdam",
+      "Set a unique device ID before enabling shared house messages": "Stel een unieke apparaat-ID in voordat je gedeelde huisberichten aanzet",
+      "Night shift: use HH:MM": "Nachtstand: gebruik UU:MM",
+      "Night brightness: use 0 to 100": "Helderheid 's nachts: gebruik 0 tot 100",
+      "Snooze must be 1-30 minutes": "Snooze moet 1-30 minuten zijn",
+      "Saving the alarm failed": "Wekker opslaan mislukt",
+      "Out of memory": "Onvoldoende geheugen"
+    };
+
+    function t(en, vars) {
+      var text = (LANG === 'nl' && Object.prototype.hasOwnProperty.call(NL, en)) ? NL[en] : en;
+      if (vars) {
+        text = text.replace(/\{(\w+)\}/g, function (match, key) {
+          return vars[key] !== undefined ? String(vars[key]) : match;
+        });
+      }
+      return text;
+    }
+
+    var I18N_ATTRS = ['placeholder', 'title', 'aria-label'];
+    var i18nOriginal = new WeakMap();   // node -> English text, so the page can be re-translated
+
+    function translatePage(root) {
+      var walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT, {
+        acceptNode: function (node) {
+          var parent = node.parentElement;
+          if (!parent || parent.closest('script, style, [data-no-i18n]')) return NodeFilter.FILTER_REJECT;
+          return node.nodeValue.trim() ? NodeFilter.FILTER_ACCEPT : NodeFilter.FILTER_REJECT;
+        }
+      });
+      var node;
+      while ((node = walker.nextNode())) {
+        if (!i18nOriginal.has(node)) i18nOriginal.set(node, node.nodeValue);
+        var original = i18nOriginal.get(node);
+        var key = original.trim();
+        node.nodeValue = original.replace(key, t(key));
+      }
+      root.querySelectorAll('[' + I18N_ATTRS.join('], [') + ']').forEach(function (el) {
+        if (el.closest('[data-no-i18n]')) return;
+        I18N_ATTRS.forEach(function (attr) {
+          if (!el.hasAttribute(attr)) return;
+          var store = 'i18n' + attr.replace(/-./g, function (m) { return m[1].toUpperCase(); }).replace(/^./, function (m) { return m.toUpperCase(); });
+          if (el.dataset[store] === undefined) el.dataset[store] = el.getAttribute(attr);
+          el.setAttribute(attr, t(el.dataset[store]));
+        });
+      });
+    }
+
+    function setLanguage(code) {
+      LANG = code === 'nl' ? 'nl' : 'en';
+      document.documentElement.lang = LANG;
+      translatePage(document.body);
+    }
+
     function formatAdminMessageTime(isoString) {
       if (!isoString) return '';
       var date = new Date(isoString);
       if (Number.isNaN(date.getTime())) return '';
-      return date.toLocaleString('en-US', {
+      return date.toLocaleString(LANG === 'nl' ? 'nl-NL' : 'en-US', {
         month: 'short',
         day: 'numeric',
         hour: 'numeric',
@@ -740,7 +1079,7 @@
         targets.forEach(function (target) {
           var option = document.createElement('option');
           option.value = target.id;
-          option.textContent = target.label;
+          option.textContent = t(target.label);
           select.appendChild(option);
         });
 
@@ -755,7 +1094,7 @@
     function setComposeStatus(text, isError) {
       var status = document.getElementById('compose-status');
       if (!status) return;
-      status.textContent = text;
+      status.textContent = t(text || '');
       status.style.color = isError ? 'rgba(255, 164, 164, 0.96)' : 'rgba(232, 239, 251, 0.72)';
     }
 
@@ -772,7 +1111,7 @@
         if (messages.length === 0) {
           var empty = document.createElement('div');
           empty.className = 'admin-message-meta';
-          empty.textContent = 'No active messages.';
+          empty.textContent = t('No active messages.');
           list.appendChild(empty);
           return;
         }
@@ -783,12 +1122,12 @@
 
           var metaBits = [];
           if (message.target === 'all') {
-            metaBits.push('All clocks');
+            metaBits.push(t('All clocks'));
           } else {
             metaBits.push(message.target);
           }
           if (message.sender) {
-            metaBits.push('from ' + message.sender);
+            metaBits.push(t('from {name}', { name: message.sender }));
           }
           if (message.createdAt) {
             metaBits.push(formatAdminMessageTime(message.createdAt));
@@ -798,9 +1137,10 @@
             '<div class="admin-message-text"></div>' +
             '<div class="admin-message-meta"></div>' +
             '<div class="admin-message-actions">' +
-            '<button type="button" data-id="' + String(message.id).replace(/"/g, '&quot;') + '">Deactivate</button>' +
+            '<button type="button" data-id="' + String(message.id).replace(/"/g, '&quot;') + '"></button>' +
             '</div>';
           item.querySelector('.admin-message-text').textContent = message.text;
+          item.querySelector('.admin-message-actions button').textContent = t('Deactivate');
           item.querySelector('.admin-message-meta').textContent = metaBits.join(' · ');
 
           list.appendChild(item);
@@ -889,6 +1229,7 @@
       draft: [],      // what the page shows
       selected: 0,
       state: 'off',
+      sleepRemaining: 0,
       max: 16,
       nameMax: 39,
       urlMax: 199
@@ -901,17 +1242,18 @@
     function setRadioStatus(text, isError) {
       var status = document.getElementById('radio-status');
       if (!status) return;
-      status.textContent = text || '';
+      status.textContent = t(text || '');
       status.style.color = isError ? 'rgba(255, 164, 164, 0.96)' : 'rgba(232, 239, 251, 0.72)';
     }
 
     function radioStateLabel(state) {
-      return {
+      var label = {
         connecting: 'Connecting\u2026',
         playing: 'Playing',
         failed: 'Stream unavailable',
         audio_failed: 'Audio unavailable'
-      }[state] || '';
+      }[state];
+      return label ? t(label) : '';
     }
 
     function applyRadioResponse(data) {
@@ -920,6 +1262,7 @@
       });
       radio.selected = typeof data.selected === 'number' ? data.selected : 0;
       radio.state = data.state || 'off';
+      radio.sleepRemaining = data.sleepRemaining || 0;
       if (data.max) radio.max = data.max;
       if (data.nameMax) radio.nameMax = data.nameMax;
       if (data.urlMax) radio.urlMax = data.urlMax;
@@ -975,7 +1318,7 @@
       if (radio.draft.length === 0) {
         var empty = document.createElement('div');
         empty.className = 'admin-message-meta';
-        empty.textContent = 'No stations yet. Search or add one below.';
+        empty.textContent = t('No stations yet. Search or add one below.');
         list.appendChild(empty);
       }
 
@@ -986,30 +1329,48 @@
           var state = radioStateLabel(radio.state);
           if (state) parts.row.querySelector('.radio-row-url').textContent = state + ' \u00b7 ' + station.url;
         }
-        parts.actions.appendChild(makeButton('\u25b6', dirty ? 'Save the list first' : 'Play on the clock', function () {
+        parts.actions.appendChild(makeButton('\u25b6', dirty ? t('Save the list first') : t('Play on the clock'), function () {
           playRadioStation(index);
         }, dirty));
-        parts.actions.appendChild(makeButton('\u2191', 'Move up', function () {
+        parts.actions.appendChild(makeButton('\u2191', t('Move up'), function () {
           var moved = radio.draft.splice(index, 1)[0];
           radio.draft.splice(index - 1, 0, moved);
           renderRadioList();
         }, index === 0));
-        parts.actions.appendChild(makeButton('\u2193', 'Move down', function () {
+        parts.actions.appendChild(makeButton('\u2193', t('Move down'), function () {
           var moved = radio.draft.splice(index, 1)[0];
           radio.draft.splice(index + 1, 0, moved);
           renderRadioList();
         }, index === radio.draft.length - 1));
-        parts.actions.appendChild(makeButton('\u2715', 'Remove', function () {
+        parts.actions.appendChild(makeButton('\u2715', t('Remove'), function () {
           radio.draft.splice(index, 1);
           renderRadioList();
         }));
         list.appendChild(parts.row);
       });
 
+      renderSleepTimer();
+
       var save = document.getElementById('radio-save');
       if (save) {
         save.disabled = !dirty;
-        save.textContent = dirty ? 'Save list (' + radio.draft.length + '/' + radio.max + ')' : 'Saved';
+        save.textContent = dirty ? t('Save list ({n}/{max})', { n: radio.draft.length, max: radio.max }) : t('Saved');
+      }
+    }
+
+    function renderSleepTimer() {
+      var on = radio.state === 'playing' || radio.state === 'connecting';
+      document.getElementById('radio-sleep-row').hidden = !on;
+      var select = document.getElementById('radio-sleep');
+      var left = document.getElementById('radio-sleep-left');
+      var minutes = Math.ceil(radio.sleepRemaining / 60);
+      left.textContent = radio.sleepRemaining > 0 ? t('({m} min left)', { m: minutes }) : '';
+      if (document.activeElement === select) return;
+      if (radio.sleepRemaining === 0) {
+        select.value = '0';
+      } else if (select.value === '0') {   // set on the clock itself
+        var match = Array.prototype.find.call(select.options, function (o) { return Number(o.value) >= minutes; });
+        select.value = match ? match.value : '90';
       }
     }
 
@@ -1017,7 +1378,7 @@
       if (!/^https?:\/\/\S+$/i.test(url)) return 'The URL must start with http:// or https:// and contain no spaces.';
       if (/\.m3u8($|\?)/i.test(url)) return 'HLS streams (.m3u8) do not play on the clock.';
       if (/\.(m3u|pls)($|\?)/i.test(url)) return 'This is a playlist file; use the stream URL inside it, or find the station via search.';
-      if (url.length > radio.urlMax) return 'The URL is longer than ' + radio.urlMax + ' characters.';
+      if (url.length > radio.urlMax) return t('The URL is longer than {n} characters.', { n: radio.urlMax });
       return '';
     }
 
@@ -1027,10 +1388,10 @@
       if (!name) { setRadioStatus('Give the station a name.', true); return false; }
       var problem = checkStreamUrl(url);
       if (problem) { setRadioStatus(problem, true); return false; }
-      if (radio.draft.length >= radio.max) { setRadioStatus('The list is full (' + radio.max + ' stations).', true); return false; }
-      if (radio.draft.some(function (s) { return s.url === url; })) { setRadioStatus(name + ' is already in the list.', true); return false; }
+      if (radio.draft.length >= radio.max) { setRadioStatus(t('The list is full ({n} stations).', { n: radio.max }), true); return false; }
+      if (radio.draft.some(function (s) { return s.url === url; })) { setRadioStatus(t('{name} is already in the list.', { name: name }), true); return false; }
       radio.draft.push({ name: name, url: url });
-      setRadioStatus('Added ' + name + '. Don\u2019t forget to save.');
+      setRadioStatus(t('Added {name}. Don\u2019t forget to save.', { name: name }));
       renderRadioList();
       return true;
     }
@@ -1121,7 +1482,7 @@
         usable.forEach(function (s) {
           var name = (s.name || '').trim();
           var parts = makeStationRow({ name: name, url: [s.countrycode, s.bitrate ? s.bitrate + ' kbps' : '', s.tags].filter(Boolean).join(' \u00b7 ') });
-          var add = makeButton('Add', 'Add to list', function () {
+          var add = makeButton(t('Add'), t('Add to list'), function () {
             if (addRadioStation(name, s._stream)) add.disabled = true;
           }, radio.draft.some(function (d) { return d.url === s._stream; }));
           add.style.minWidth = '64px';
@@ -1145,7 +1506,7 @@
         }
       });
       document.getElementById('radio-reset').addEventListener('click', async function () {
-        if (!confirm('Replace the list with the built-in default stations?')) return;
+        if (!confirm(t('Replace the list with the built-in default stations?'))) return;
         try {
           applyRadioResponse(await radioRequest('/api/radio/stations/reset', {}));
           radio.draft = radio.saved.map(function (s) { return { name: s.name, url: s.url }; });
@@ -1153,6 +1514,14 @@
           renderRadioList();
         } catch (error) {
           setRadioStatus(error.message || 'Reset failed', true);
+        }
+      });
+      document.getElementById('radio-sleep').addEventListener('change', async function (event) {
+        try {
+          applyRadioResponse(await radioRequest('/api/radio/play', { sleepMinutes: parseInt(event.target.value, 10) }));
+          renderRadioList();
+        } catch (error) {
+          setRadioStatus(error.message || 'Could not set the sleep timer', true);
         }
       });
       document.getElementById('radio-search').addEventListener('click', searchRadioStations);
@@ -1222,7 +1591,7 @@
     function setStatus(id, text, isError) {
       var status = document.getElementById(id);
       if (!status) return;
-      status.textContent = text || '';
+      status.textContent = t(text || '');
       status.style.color = isError ? 'rgba(255, 164, 164, 0.96)' : 'rgba(232, 239, 251, 0.72)';
     }
 
@@ -1300,16 +1669,16 @@
       document.getElementById('set-night-brightness').value = data.nightBrightness != null ? data.nightBrightness : 10;
       setSegmentedValue(settingGroup('messageSharing'), data.messageSharing);
       document.getElementById('set-device-id').value = data.deviceId || '';
-      document.getElementById('set-wifi-ssid').textContent = data.wifiSsid || 'Not set up';
+      document.getElementById('set-wifi-ssid').textContent = data.wifiSsid || t('Not set up');
       document.getElementById('set-local-url').textContent = data.localUrl || '\u2013';
 
       var info = document.getElementById('set-location-info');
       info.textContent = data.locationReady
-        ? 'Timezone ' + data.timezone + ' · ' + data.latitude + ', ' + data.longitude
-        : 'No location set yet.';
+        ? t('Timezone {tz}', { tz: data.timezone }) + ' · ' + data.latitude + ', ' + data.longitude
+        : t('No location set yet.');
 
-      document.getElementById('page-title').textContent = data.roomName || 'Clock';
-      document.title = (data.roomName || 'Clock') + ' · Clock';
+      document.getElementById('page-title').textContent = data.roomName || t('Clock');
+      document.title = (data.roomName || t('Clock')) + ' · ' + t('Clock');
     }
 
     function changedSettings() {
@@ -1330,8 +1699,8 @@
       document.getElementById('set-night-times').hidden = sunMode;
       document.getElementById('set-night-times').style.opacity = form.nightShift ? '1' : '0.45';
       document.getElementById('set-night-mode-hint').textContent = sunMode
-        ? 'Starts at sunset and is fully on by the end of dusk; fades out again from dawn to sunrise. Uses the clock\'s location.'
-        : 'Fades in over 30 minutes from the start time and out over the 30 minutes before the end time.';
+        ? t('Starts at sunset and is fully on by the end of dusk; fades out again from dawn to sunrise. Uses the clock\'s location.')
+        : t('Fades in over 30 minutes from the start time and out over the 30 minutes before the end time.');
       document.getElementById('set-night-brightness-field').style.opacity = form.nightShift ? '1' : '0.45';
       document.getElementById('set-night-brightness-value').textContent = '(' + form.nightBrightness + '%)';
       var dirty = Object.keys(changedSettings()).length > 0;
@@ -1342,6 +1711,7 @@
     async function loadSettings() {
       try {
         var data = await apiRequest('/api/settings');
+        if (!settings.saved) setLanguage(data.language);   // the page follows the clock's language
         settings.saved = data;
         fillSettingsForm(data);
         refreshSettingsForm();
@@ -1377,7 +1747,7 @@
         setStatus('settings-status', 'Device ID: use letters, digits, - _ and . only.', true);
         return;
       }
-      if (!confirm('Save these settings? The clock restarts to apply them (about 20 seconds).')) return;
+      if (!confirm(t('Save these settings? The clock restarts to apply them (about 20 seconds).'))) return;
 
       settings.restarting = true;
       refreshSettingsForm();
@@ -1395,6 +1765,10 @@
       var data = await waitForRestart();
       settings.restarting = false;
       if (data) {
+        if (changes.language !== undefined) {   // new language: rebuild the page in it
+          location.reload();
+          return;
+        }
         settings.saved = data;
         fillSettingsForm(data);
         setStatus('settings-status', 'Saved and applied.');
@@ -1420,78 +1794,205 @@
       });
     }
 
-    /* --- Alarm ----------------------------------------------------------- */
-    /* Applies immediately on the clock, no restart. */
-    var alarm = { saved: null };
+    /* --- Alarms ---------------------------------------------------------- */
+    /* Several alarms, each with time, days (bit 0 = Monday .. bit 6 = Sunday,
+       0 = once) and sound. Applies immediately on the clock, no restart. */
+    var DAY_NAMES = ['Mo', 'Tu', 'We', 'Th', 'Fr', 'Sa', 'Su'];
+    var DAY_NAMES_LONG = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday'];
+    var alarm = { saved: null, draft: [], snooze: 10 };
 
     function pad2(n) {
       return (n < 10 ? '0' : '') + n;
     }
 
-    function readAlarmForm() {
-      var time = document.getElementById('alarm-time').value || '07:00';
-      return {
-        enabled: document.getElementById('alarm-enabled').checked,
-        hour: parseInt(time.slice(0, 2), 10),
-        minute: parseInt(time.slice(3, 5), 10),
-        type: segmentedValue(document.querySelector('.segmented[data-alarm="type"]'))
-      };
+    function copyAlarms(list) {
+      return (list || []).map(function (a) {
+        return { enabled: !!a.enabled, hour: a.hour, minute: a.minute, days: a.days, type: a.type };
+      });
     }
 
-    function fillAlarmForm(data) {
-      document.getElementById('alarm-enabled').checked = !!data.enabled;
-      document.getElementById('alarm-time').value = pad2(data.hour) + ':' + pad2(data.minute);
-      setSegmentedValue(document.querySelector('.segmented[data-alarm="type"]'), data.type);
-      var volume = document.getElementById('alarm-volume');
-      if (document.activeElement !== volume) volume.value = data.volume;
-      document.getElementById('alarm-volume-value').textContent = '(' + volume.value + '%)';
+    function daysSummary(days) {
+      if (days === 0) return t('Once');
+      if (days === 127) return t('Every day');
+      if (days === 31) return t('Weekdays');
+      if (days === 96) return t('Weekend');
+      return DAY_NAMES.filter(function (_, d) { return days & (1 << d); }).map(function (n) { return t(n); }).join(', ');
     }
 
     function alarmDirty() {
       if (!alarm.saved) return false;
-      var form = readAlarmForm();
-      return form.enabled !== alarm.saved.enabled || form.hour !== alarm.saved.hour
-        || form.minute !== alarm.saved.minute || form.type !== alarm.saved.type;
+      return JSON.stringify(alarm.draft) !== JSON.stringify(copyAlarms(alarm.saved.alarms))
+        || alarm.snooze !== alarm.saved.snoozeMinutes;
     }
 
-    function refreshAlarmForm() {
-      document.getElementById('alarm-save').disabled = !alarmDirty();
+    function refreshAlarmButtons() {
+      var dirty = alarmDirty();
+      document.getElementById('alarm-save').disabled = !dirty;
+      document.getElementById('alarm-revert').disabled = !dirty;
+    }
+
+    function renderAlarms() {
+      var list = document.getElementById('alarm-list');
+      list.replaceChildren();
+      alarm.draft.forEach(function (a, index) {
+        var item = document.createElement('div');
+        item.className = 'alarm-item' + (a.enabled ? '' : ' is-off');
+
+        var head = document.createElement('div');
+        head.className = 'alarm-head';
+        var title = document.createElement('div');
+        title.className = 'alarm-title';
+        title.textContent = t('Alarm {n}', { n: index + 1 }) + (a.enabled ? ' \u00b7 ' + pad2(a.hour) + ':' + pad2(a.minute) : '');
+        var sw = document.createElement('label');
+        sw.className = 'switch';
+        var check = document.createElement('input');
+        check.type = 'checkbox';
+        check.checked = a.enabled;
+        check.setAttribute('aria-label', t('Alarm {n} on', { n: index + 1 }));
+        check.addEventListener('change', function () { a.enabled = check.checked; renderAlarms(); });
+        sw.appendChild(check);
+        sw.appendChild(document.createElement('span'));
+        head.appendChild(title);
+        head.appendChild(sw);
+        item.appendChild(head);
+
+        var body = document.createElement('div');
+        body.className = 'alarm-body';
+
+        var row = document.createElement('div');
+        row.className = 'alarm-row';
+        var time = document.createElement('input');
+        time.type = 'time';
+        time.value = pad2(a.hour) + ':' + pad2(a.minute);
+        time.setAttribute('aria-label', t('Time'));
+        time.addEventListener('change', function () {
+          if (!/^\d\d:\d\d/.test(time.value)) return;
+          a.hour = parseInt(time.value.slice(0, 2), 10);
+          a.minute = parseInt(time.value.slice(3, 5), 10);
+          title.textContent = t('Alarm {n}', { n: index + 1 }) + (a.enabled ? ' \u00b7 ' + pad2(a.hour) + ':' + pad2(a.minute) : '');
+          refreshAlarmButtons();
+        });
+        var sound = document.createElement('div');
+        sound.className = 'segmented';
+        [['beep', t('Beep')], ['radio', t('Radio')]].forEach(function (opt) {
+          var b = document.createElement('button');
+          b.type = 'button';
+          b.dataset.value = opt[0];
+          b.textContent = opt[1];
+          sound.appendChild(b);
+        });
+        setSegmentedValue(sound, a.type);
+        setupSegmented(sound, function () { a.type = segmentedValue(sound); refreshAlarmButtons(); });
+        row.appendChild(time);
+        row.appendChild(sound);
+        body.appendChild(row);
+
+        var chips = document.createElement('div');
+        chips.className = 'day-chips';
+        var hint = document.createElement('div');
+        hint.className = 'alarm-days-hint';
+        hint.textContent = daysSummary(a.days);
+        DAY_NAMES.forEach(function (name, d) {
+          var b = document.createElement('button');
+          b.type = 'button';
+          b.textContent = t(name);
+          b.title = t(DAY_NAMES_LONG[d]);
+          b.setAttribute('aria-pressed', (a.days & (1 << d)) ? 'true' : 'false');
+          b.addEventListener('click', function () {
+            a.days ^= (1 << d);
+            b.setAttribute('aria-pressed', (a.days & (1 << d)) ? 'true' : 'false');
+            hint.textContent = daysSummary(a.days);
+            refreshAlarmButtons();
+          });
+          chips.appendChild(b);
+        });
+        body.appendChild(chips);
+        body.appendChild(hint);
+        item.appendChild(body);
+        list.appendChild(item);
+      });
+      refreshAlarmButtons();
+    }
+
+    function describeNext(data) {
+      if (!data.next) return t('No alarm is on.');
+      var a = data.alarms[data.next.index];
+      var minutes = data.next.minutes;
+      var at = new Date(Date.now() + minutes * 60000);
+      var today = new Date();
+      today.setHours(0, 0, 0, 0);
+      var atDay = new Date(at.getTime());
+      atDay.setHours(0, 0, 0, 0);
+      var dayDiff = Math.round((atDay - today) / 86400000);
+      var when = dayDiff <= 0 ? t('today')
+        : dayDiff === 1 ? t('tomorrow')
+        : t(DAY_NAMES_LONG[(at.getDay() + 6) % 7]);
+      var inText = minutes < 60
+        ? t('in {m} min', { m: minutes })
+        : t('in {h} h {m} min', { h: Math.floor(minutes / 60), m: minutes % 60 });
+      return t('Next: alarm {n}, {when} at {time} ({in}).', {
+        n: data.next.index + 1, when: when, time: pad2(a.hour) + ':' + pad2(a.minute), in: inText
+      });
+    }
+
+    function fillSnoozeSelect(data) {
+      var select = document.getElementById('alarm-snooze');
+      var values = [5, 10, 15, 20, 30];
+      if (values.indexOf(alarm.snooze) < 0) values.push(alarm.snooze);
+      values.sort(function (x, y) { return x - y; });
+      select.replaceChildren();
+      values.forEach(function (v) {
+        var o = document.createElement('option');
+        o.value = String(v);
+        o.textContent = t('{m} min', { m: v });
+        select.appendChild(o);
+      });
+      select.value = String(alarm.snooze);
+    }
+
+    function applyAlarmData(data, force) {
+      var dirty = alarmDirty();
+      alarm.saved = data;
+      if (force || !dirty) {
+        alarm.draft = copyAlarms(data.alarms);
+        alarm.snooze = data.snoozeMinutes;
+        renderAlarms();
+        fillSnoozeSelect(data);
+      }
+      var volume = document.getElementById('alarm-volume');
+      if (document.activeElement !== volume) volume.value = data.volume;
+      document.getElementById('alarm-volume-value').textContent = '(' + volume.value + '%)';
+      var next = describeNext(data);
+      if (data.ringing) next = t('Alarm {n} is ringing right now.', { n: data.ringingIndex + 1 });
+      else if (data.snoozing) next = t('An alarm is snoozing.') + ' ' + next;
+      document.getElementById('alarm-next').textContent = next;
+      refreshAlarmButtons();
     }
 
     async function loadAlarm() {
       try {
-        var data = await apiRequest('/api/alarm');
-        var dirty = alarmDirty();
-        alarm.saved = data;
-        if (!dirty) fillAlarmForm(data);
-        if (data.ringing) setStatus('alarm-status', 'The alarm is ringing right now.');
-        refreshAlarmForm();
+        applyAlarmData(await apiRequest('/api/alarm'), false);
       } catch (error) {
         console.error('Failed to load alarm:', error);
-        setStatus('alarm-status', 'Could not load the alarm.', true);
+        setStatus('alarm-status', 'Could not load the alarms.', true);
       }
     }
 
     async function saveAlarm() {
       try {
-        var data = await apiRequest('/api/alarm', readAlarmForm());
-        alarm.saved = data;
-        fillAlarmForm(data);
-        setStatus('alarm-status', data.enabled
-          ? 'Alarm set for ' + pad2(data.hour) + ':' + pad2(data.minute) + '.'
-          : 'Alarm is off.');
+        var data = await apiRequest('/api/alarm', { alarms: alarm.draft, snoozeMinutes: alarm.snooze });
+        applyAlarmData(data, true);
+        setStatus('alarm-status', 'Alarms saved.');
       } catch (error) {
         setStatus('alarm-status', error.message || 'Saving failed', true);
       }
-      refreshAlarmForm();
+      refreshAlarmButtons();
     }
 
     function setupAlarmPanel() {
-      setupSegmented(document.querySelector('.segmented[data-alarm="type"]'), refreshAlarmForm);
-      ['alarm-enabled', 'alarm-time'].forEach(function (id) {
-        var input = document.getElementById(id);
-        input.addEventListener('input', refreshAlarmForm);
-        input.addEventListener('change', refreshAlarmForm);
+      document.getElementById('alarm-snooze').addEventListener('change', function (event) {
+        alarm.snooze = parseInt(event.target.value, 10);
+        refreshAlarmButtons();
       });
       var volume = document.getElementById('alarm-volume');
       volume.addEventListener('input', function () {
@@ -1506,6 +2007,10 @@
         }
       });
       document.getElementById('alarm-save').addEventListener('click', saveAlarm);
+      document.getElementById('alarm-revert').addEventListener('click', function () {
+        if (alarm.saved) applyAlarmData(alarm.saved, true);
+        setStatus('alarm-status', '');
+      });
     }
 
     /* --- Start ----------------------------------------------------------- */

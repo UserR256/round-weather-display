@@ -10,6 +10,7 @@
 #include "esp_http_client.h"
 #include "esp_crt_bundle.h"
 #include "esp_heap_caps.h"
+#include "esp_timer.h"
 #include "heap_diag.h"
 
 #define MINIMP3_IMPLEMENTATION
@@ -34,20 +35,26 @@ static const char *NVS_NAMESPACE = "alarm";
 static volatile uint8_t s_station = 0;
 static volatile uint32_t s_station_gen = 0;   // bumped on every change; the radio task reconnects
 
-static alarm_config_t s_alarm = {
-  .enabled = false,
-  .hour = 7,
-  .minute = 0,
-  .type = ALARM_TYPE_BEEP,
-};
-static bool s_alarm_triggered = false;
-static bool s_ringing = false;
+// All alarms. Read by the main loop, written from the UI and the web server:
+// copies in and out go through s_alarm_lock.
+static alarm_config_t s_alarms[ALARM_COUNT];
+static portMUX_TYPE s_alarm_lock = portMUX_INITIALIZER_UNLOCKED;
+static uint8_t s_snooze_minutes = ALARM_SNOOZE_DEFAULT_MINUTES;
+static volatile bool s_ringing = false;
+static volatile int s_ring_index = -1;          // alarm that rang (kept while snoozing)
+static volatile alarm_type_t s_ring_type = ALARM_TYPE_BEEP;
 static time_t s_snooze_until = 0;
+static int64_t s_last_trigger_minute = -1;    // epoch minute of the last trigger: one ring per minute
 static TaskHandle_t s_radio_task = NULL;
 static TaskHandle_t s_beep_task = NULL;
-static int s_last_triggered_minute = -1;
 static uint8_t s_volume = 70;
 static TaskHandle_t s_preview_task = NULL;
+
+// Sleep timer for the manually started radio (esp_timer time, so it also works
+// without NTP). 0 = off.
+#define SLEEP_FADE_S 30
+static volatile int64_t s_sleep_deadline_us = 0;
+static bool s_sleep_fading = false;
 
 // Radio started from the UI (not by the alarm).
 static volatile bool s_radio_manual = false;
@@ -58,48 +65,121 @@ static bool s_radio_exited_once = false;
 // The radio task runs while the user wants it, or while a radio alarm rings.
 // A beep alarm ringing does not keep it alive.
 static bool radio_active(void) {
-  return s_radio_manual || (s_ringing && s_alarm.type == ALARM_TYPE_RADIO);
+  return s_radio_manual || (s_ringing && s_ring_type == ALARM_TYPE_RADIO);
+}
+
+// NVS layout ("alarm" namespace):
+//   "alarms"  blob, version byte + ALARM_COUNT x {enabled, hour, minute, days, type}
+//   "snooze"  u8 minutes
+//   "station", "volume"  u8 (radio selection and volume)
+// Firmware before multiple alarms stored one alarm as u8 keys "enabled",
+// "hour", "minute", "type". That alarm rang every day; it becomes alarm 1.
+#define ALARM_BLOB_VERSION 1
+
+typedef struct __attribute__((packed)) {
+  uint8_t enabled, hour, minute, days, type;
+} alarm_blob_entry_t;
+
+typedef struct __attribute__((packed)) {
+  uint8_t version;
+  alarm_blob_entry_t alarms[ALARM_COUNT];
+} alarm_blob_t;
+
+static void set_alarm_defaults(void) {
+  for (size_t i = 0; i < ALARM_COUNT; i++) {
+    s_alarms[i] = (alarm_config_t) {
+      .enabled = false,
+      .hour = 7,
+      .minute = 0,
+      .days = ALARM_DAYS_WORKDAYS,
+      .type = ALARM_TYPE_BEEP,
+    };
+  }
 }
 
 static esp_err_t load_from_nvs(void) {
+  set_alarm_defaults();
   nvs_handle_t nvs;
   esp_err_t err = nvs_open(NVS_NAMESPACE, NVS_READONLY, &nvs);
-  if (err != ESP_OK) return err;
+  if (err != ESP_OK) return err;   // first boot / after a factory reset: defaults
 
-  uint8_t enabled = 0, hour = 7, minute = 0, type = 0;
-  nvs_get_u8(nvs, "enabled", &enabled);
-  nvs_get_u8(nvs, "hour", &hour);
-  nvs_get_u8(nvs, "minute", &minute);
-  nvs_get_u8(nvs, "type", &type);
+  alarm_blob_t blob;
+  size_t blob_size = sizeof(blob);
+  if (nvs_get_blob(nvs, "alarms", &blob, &blob_size) == ESP_OK
+      && blob_size == sizeof(blob) && blob.version == ALARM_BLOB_VERSION) {
+    for (size_t i = 0; i < ALARM_COUNT; i++) {
+      s_alarms[i].enabled = blob.alarms[i].enabled != 0;
+      s_alarms[i].hour = blob.alarms[i].hour;
+      s_alarms[i].minute = blob.alarms[i].minute;
+      s_alarms[i].days = blob.alarms[i].days;
+      s_alarms[i].type = (alarm_type_t) blob.alarms[i].type;
+      alarm_schedule_sanitize(&s_alarms[i]);
+    }
+  } else {
+    uint8_t enabled = 0, hour = 7, minute = 0, type = 0;
+    if (nvs_get_u8(nvs, "hour", &hour) == ESP_OK) {   // older firmware: one daily alarm
+      nvs_get_u8(nvs, "enabled", &enabled);
+      nvs_get_u8(nvs, "minute", &minute);
+      nvs_get_u8(nvs, "type", &type);
+      s_alarms[0].enabled = enabled != 0;
+      s_alarms[0].hour = hour;
+      s_alarms[0].minute = minute;
+      s_alarms[0].days = ALARM_DAYS_ALL;
+      s_alarms[0].type = (alarm_type_t) type;
+      alarm_schedule_sanitize(&s_alarms[0]);
+      ESP_LOGI(TAG, "Migrated the single alarm to alarm 1 (every day)");
+    }
+  }
+
+  uint8_t snooze = s_snooze_minutes;
+  nvs_get_u8(nvs, "snooze", &snooze);
   uint8_t station = 0;
   nvs_get_u8(nvs, "station", &station);
   uint8_t volume = s_volume;
   nvs_get_u8(nvs, "volume", &volume);
   nvs_close(nvs);
+
+  s_snooze_minutes = (snooze < ALARM_SNOOZE_MIN_MINUTES || snooze > ALARM_SNOOZE_MAX_MINUTES)
+    ? ALARM_SNOOZE_DEFAULT_MINUTES : snooze;
   s_station = station < radio_stations_count() ? station : 0;
   s_volume = volume > 100 ? 100 : volume;
-
-  s_alarm.enabled = enabled;
-  s_alarm.hour = hour;
-  s_alarm.minute = minute;
-  s_alarm.type = type;
   return ESP_OK;
 }
 
-static esp_err_t save_to_nvs(void) {
+static esp_err_t save_alarms_to_nvs(void) {
+  alarm_blob_t blob = { .version = ALARM_BLOB_VERSION };
+  taskENTER_CRITICAL(&s_alarm_lock);
+  for (size_t i = 0; i < ALARM_COUNT; i++) {
+    blob.alarms[i] = (alarm_blob_entry_t) {
+      .enabled = s_alarms[i].enabled,
+      .hour = s_alarms[i].hour,
+      .minute = s_alarms[i].minute,
+      .days = s_alarms[i].days,
+      .type = (uint8_t) s_alarms[i].type,
+    };
+  }
+  taskEXIT_CRITICAL(&s_alarm_lock);
+
   nvs_handle_t nvs;
-  ESP_ERROR_CHECK(nvs_open(NVS_NAMESPACE, NVS_READWRITE, &nvs));
-  ESP_ERROR_CHECK(nvs_set_u8(nvs, "enabled", s_alarm.enabled));
-  ESP_ERROR_CHECK(nvs_set_u8(nvs, "hour", s_alarm.hour));
-  ESP_ERROR_CHECK(nvs_set_u8(nvs, "minute", s_alarm.minute));
-  ESP_ERROR_CHECK(nvs_set_u8(nvs, "type", s_alarm.type));
-  ESP_ERROR_CHECK(nvs_commit(nvs));
+  esp_err_t err = nvs_open(NVS_NAMESPACE, NVS_READWRITE, &nvs);
+  if (err != ESP_OK) return err;
+  err = nvs_set_blob(nvs, "alarms", &blob, sizeof(blob));
+  if (err == ESP_OK) {
+    // The old single-alarm keys would be read again if the blob ever went missing.
+    nvs_erase_key(nvs, "enabled");
+    nvs_erase_key(nvs, "hour");
+    nvs_erase_key(nvs, "minute");
+    nvs_erase_key(nvs, "type");
+    err = nvs_commit(nvs);
+  }
   nvs_close(nvs);
-  return ESP_OK;
+  if (err != ESP_OK) ESP_LOGE(TAG, "Saving alarms failed: %s", esp_err_to_name(err));
+  return err;
 }
 
 void audio_alarm_set_volume(uint8_t volume, bool persist) {
   s_volume = volume > 100 ? 100 : volume;
+  s_sleep_fading = false;   // a volume change during the sleep fade wins
   audio_beep_set_volume(s_volume);
   if (!persist) return;
   nvs_handle_t nvs;
@@ -306,7 +386,7 @@ static void radio_task(void *arg) {
   }
 
   if (gave_up) ESP_LOGE(TAG, "Radio failed");
-  if (gave_up && s_ringing && s_alarm.type == ALARM_TYPE_RADIO) {
+  if (gave_up && s_ringing && s_ring_type == ALARM_TYPE_RADIO) {
     ESP_LOGE(TAG, "Falling back to beep");
     if (audio_beep_init() == ESP_OK) {
       audio_beep_set_volume(s_volume);
@@ -418,23 +498,77 @@ esp_err_t audio_radio_start(void) {
   return ESP_OK;
 }
 
+static void cancel_sleep_timer(void) {
+  s_sleep_deadline_us = 0;
+  if (s_sleep_fading) {
+    s_sleep_fading = false;
+    audio_beep_set_volume(s_volume);
+  }
+}
+
 void audio_radio_stop(void) {
   s_radio_manual = false;   // the task notices within one frame and shuts down
+  cancel_sleep_timer();
   if (!s_ringing) s_radio_state = RADIO_STATE_OFF;
+}
+
+esp_err_t audio_radio_set_sleep_timer(uint16_t minutes) {
+  if (minutes == 0) {
+    cancel_sleep_timer();
+    ESP_LOGI(TAG, "Sleep timer off");
+    return ESP_OK;
+  }
+  if (!s_radio_manual || s_ringing) return ESP_ERR_INVALID_STATE;
+  if (minutes > 24 * 60) minutes = 24 * 60;
+  cancel_sleep_timer();
+  s_sleep_deadline_us = esp_timer_get_time() + (int64_t) minutes * 60 * 1000000;
+  ESP_LOGI(TAG, "Sleep timer: radio stops in %u min", (unsigned) minutes);
+  return ESP_OK;
+}
+
+uint32_t audio_radio_sleep_remaining_s(void) {
+  const int64_t deadline = s_sleep_deadline_us;
+  if (deadline == 0) return 0;
+  const int64_t left_us = deadline - esp_timer_get_time();
+  return left_us <= 0 ? 1 : (uint32_t) ((left_us + 999999) / 1000000);   // stays >0 until it has fired
+}
+
+// From audio_alarm_check(), once a second.
+static void sleep_timer_tick(void) {
+  const int64_t deadline = s_sleep_deadline_us;
+  if (deadline == 0) return;
+  if (!s_radio_manual) {   // radio stopped some other way
+    cancel_sleep_timer();
+    return;
+  }
+  const int64_t left_us = deadline - esp_timer_get_time();
+  if (left_us <= 0) {
+    ESP_LOGI(TAG, "Sleep timer: stopping the radio");
+    audio_radio_stop();   // also restores the volume for next time
+    return;
+  }
+  const int64_t left_s = left_us / 1000000;
+  if (left_s < SLEEP_FADE_S) {
+    s_sleep_fading = true;
+    audio_beep_set_volume((uint8_t) ((s_volume * left_s) / SLEEP_FADE_S));
+  }
 }
 
 radio_state_t audio_radio_get_state(void) {
   return s_radio_state;
 }
 
-static void start_alarm_sound(void) {
+static void start_alarm_sound(int index, alarm_type_t type) {
+  cancel_sleep_timer();   // the alarm plays at full volume and owns the audio now
+  s_ring_index = index;
+  s_ring_type = type;
   s_ringing = true;
   // The alarm takes over the audio from a manually started radio. For a radio
   // alarm the running task simply continues; for a beep alarm it shuts down and
   // beep_task waits for it.
   s_radio_manual = false;
-  if (s_alarm.type == ALARM_TYPE_RADIO) {
-    ESP_LOGI(TAG, "Radio start requested by: alarm");
+  if (type == ALARM_TYPE_RADIO) {
+    ESP_LOGI(TAG, "Radio start requested by: alarm %d", index + 1);
     if (!launch_radio_task(true)) {
       ESP_LOGE(TAG, "Radio task failed to start");
     }
@@ -452,76 +586,137 @@ static void stop_alarm_sound(void) {
 esp_err_t audio_alarm_init(void) {
   load_from_nvs();
   audio_beep_set_volume(s_volume);
-  ESP_LOGI(TAG, "Alarm loaded: %02d:%02d %s %s",
-           s_alarm.hour, s_alarm.minute,
-           s_alarm.enabled ? "ON" : "OFF",
-           s_alarm.type == ALARM_TYPE_RADIO ? "RADIO" : "BEEP");
+  for (size_t i = 0; i < ALARM_COUNT; i++) {
+    ESP_LOGI(TAG, "Alarm %u: %02u:%02u days 0x%02x %s %s", (unsigned) (i + 1),
+             s_alarms[i].hour, s_alarms[i].minute, s_alarms[i].days,
+             s_alarms[i].enabled ? "ON" : "OFF",
+             s_alarms[i].type == ALARM_TYPE_RADIO ? "RADIO" : "BEEP");
+  }
+  ESP_LOGI(TAG, "Snooze: %u min", s_snooze_minutes);
   return ESP_OK;
 }
 
-esp_err_t audio_alarm_set(const alarm_config_t *config) {
-  if (!config) return ESP_ERR_INVALID_ARG;
-  s_alarm = *config;
-  s_alarm_triggered = false;
-  s_snooze_until = 0;
-  s_last_triggered_minute = -1;
-  return save_to_nvs();
+esp_err_t audio_alarm_set(size_t index, const alarm_config_t *config) {
+  if (!config || index >= ALARM_COUNT) return ESP_ERR_INVALID_ARG;
+  alarm_config_t clean = *config;
+  alarm_schedule_sanitize(&clean);
+  taskENTER_CRITICAL(&s_alarm_lock);
+  s_alarms[index] = clean;
+  taskEXIT_CRITICAL(&s_alarm_lock);
+  // Editing the alarm that is snoozed ends the snooze; a new time should not
+  // be shadowed by an old snooze.
+  if (s_snooze_until > 0 && s_ring_index == (int) index) {
+    s_snooze_until = 0;
+    s_ring_index = -1;
+  }
+  return save_alarms_to_nvs();
 }
 
-esp_err_t audio_alarm_get(alarm_config_t *config) {
-  if (!config) return ESP_ERR_INVALID_ARG;
-  *config = s_alarm;
+esp_err_t audio_alarm_get(size_t index, alarm_config_t *config) {
+  if (!config || index >= ALARM_COUNT) return ESP_ERR_INVALID_ARG;
+  taskENTER_CRITICAL(&s_alarm_lock);
+  *config = s_alarms[index];
+  taskEXIT_CRITICAL(&s_alarm_lock);
   return ESP_OK;
+}
+
+static bool clock_is_set(time_t now) {
+  return now >= 1704067200;   // 2024-01-01: before NTP the clock starts at 1970
+}
+
+int audio_alarm_next(int *minutes_out) {
+  if (minutes_out) *minutes_out = -1;
+  time_t now = time(NULL);
+  if (!clock_is_set(now)) return -1;
+  struct tm tm;
+  localtime_r(&now, &tm);
+  alarm_config_t copy[ALARM_COUNT];
+  taskENTER_CRITICAL(&s_alarm_lock);
+  memcpy(copy, s_alarms, sizeof(copy));
+  taskEXIT_CRITICAL(&s_alarm_lock);
+  return alarm_schedule_next(copy, ALARM_COUNT, &tm, minutes_out);
+}
+
+esp_err_t audio_alarm_set_snooze_minutes(uint8_t minutes) {
+  if (minutes < ALARM_SNOOZE_MIN_MINUTES || minutes > ALARM_SNOOZE_MAX_MINUTES) return ESP_ERR_INVALID_ARG;
+  s_snooze_minutes = minutes;
+  nvs_handle_t nvs;
+  esp_err_t err = nvs_open(NVS_NAMESPACE, NVS_READWRITE, &nvs);
+  if (err != ESP_OK) return err;
+  err = nvs_set_u8(nvs, "snooze", minutes);
+  if (err == ESP_OK) err = nvs_commit(nvs);
+  nvs_close(nvs);
+  return err;
+}
+
+uint8_t audio_alarm_get_snooze_minutes(void) {
+  return s_snooze_minutes;
 }
 
 void audio_alarm_check(void) {
-  if (!s_alarm.enabled) return;
+  sleep_timer_tick();
 
   time_t now = time(NULL);
-  if (now < 1704067200) return;
+  if (!clock_is_set(now)) return;
+  if (s_ringing) return;
 
   struct tm tm;
   localtime_r(&now, &tm);
-  int current_minute_key = tm.tm_hour * 60 + tm.tm_min;
+  const int64_t epoch_minute = (int64_t) now / 60;
 
-  if (s_last_triggered_minute != -1 && s_last_triggered_minute != current_minute_key) {
-    s_alarm_triggered = false;
-    s_last_triggered_minute = -1;
-  }
-
-  if (s_snooze_until > 0) {
-    if (now >= s_snooze_until) {
-      s_snooze_until = 0;
-      s_alarm_triggered = false;
-      ESP_LOGI(TAG, "Snooze ended, ringing again");
-      start_alarm_sound();
-    }
+  // A snoozed alarm rings again when the snooze is over.
+  if (s_snooze_until > 0 && now >= s_snooze_until) {
+    s_snooze_until = 0;
+    s_last_trigger_minute = epoch_minute;
+    ESP_LOGI(TAG, "Snooze ended, alarm %d rings again", s_ring_index + 1);
+    start_alarm_sound(s_ring_index, s_ring_type);
     return;
   }
 
-  if (s_alarm_triggered || s_ringing) return;
+  if (s_last_trigger_minute == epoch_minute) return;   // already handled this minute
 
-  if (tm.tm_hour == s_alarm.hour && tm.tm_min == s_alarm.minute) {
-    s_alarm_triggered = true;
-    s_last_triggered_minute = current_minute_key;
-    ESP_LOGI(TAG, "Alarm triggered!");
-    start_alarm_sound();
+  for (int i = 0; i < ALARM_COUNT; i++) {
+    alarm_config_t alarm;
+    audio_alarm_get((size_t) i, &alarm);
+    if (!alarm_schedule_matches(&alarm, &tm)) continue;
+
+    s_last_trigger_minute = epoch_minute;
+    s_snooze_until = 0;   // a new alarm replaces a running snooze
+    ESP_LOGI(TAG, "Alarm %d triggered (%02u:%02u)", i + 1, alarm.hour, alarm.minute);
+    if (alarm.days == ALARM_DAYS_ONCE) {   // one-off: switch it off now it has rung
+      alarm.enabled = false;
+      taskENTER_CRITICAL(&s_alarm_lock);
+      s_alarms[i] = alarm;
+      taskEXIT_CRITICAL(&s_alarm_lock);
+      save_alarms_to_nvs();
+    }
+    start_alarm_sound(i, alarm.type);
+    return;   // two alarms at the same minute: the first one rings
   }
 }
 
 void audio_alarm_stop(void) {
   ESP_LOGI(TAG, "Alarm stopped");
   s_snooze_until = 0;
+  s_ring_index = -1;
   stop_alarm_sound();
 }
 
 void audio_alarm_snooze(void) {
-  ESP_LOGI(TAG, "Snoozed for 10 minutes");
-  s_snooze_until = time(NULL) + 10 * 60;
-  s_alarm_triggered = false;
+  if (!s_ringing) return;
+  ESP_LOGI(TAG, "Snoozed for %u minutes", s_snooze_minutes);
+  s_snooze_until = time(NULL) + (time_t) s_snooze_minutes * 60;
   stop_alarm_sound();
 }
 
 bool audio_alarm_is_ringing(void) {
   return s_ringing;
+}
+
+bool audio_alarm_is_snoozing(void) {
+  return !s_ringing && s_snooze_until > 0;
+}
+
+int audio_alarm_ringing_index(void) {
+  return s_ringing ? s_ring_index : -1;
 }

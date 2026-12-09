@@ -350,6 +350,8 @@ typedef struct {
   lv_obj_t *radio_prev_button;
   lv_obj_t *radio_next_button;
   lv_obj_t *radio_station_label;
+  lv_obj_t *radio_sleep_button;
+  lv_obj_t *radio_sleep_label;
   lv_obj_t *message_face;
   lv_obj_t *message_title_label;
   lv_obj_t *message_card;
@@ -3895,7 +3897,7 @@ static void apply_radio_button_colors(bool on)
     lv_obj_set_style_text_color(s_ui.radio_button_label, text, 0);
   }
 
-  lv_obj_t *const steps[] = { s_ui.radio_prev_button, s_ui.radio_next_button };
+  lv_obj_t *const steps[] = { s_ui.radio_prev_button, s_ui.radio_next_button, s_ui.radio_sleep_button };
   for (size_t i = 0; i < sizeof(steps) / sizeof(steps[0]); ++i) {
     if (steps[i] == NULL) {
       continue;
@@ -3958,6 +3960,41 @@ static void refresh_radio_view(void)
       lv_obj_remove_state(controls[i], LV_STATE_DISABLED);
     }
   }
+
+  /* Sleep timer: only while the radio is on (and not as an alarm). */
+  if (s_ui.radio_sleep_button != NULL) {
+    const uint32_t left_s = audio_radio_sleep_remaining_s();
+    char sleep_text[40];
+    if (left_s > 0) {
+      snprintf(sleep_text, sizeof(sleep_text), tr("Sleep: %u min"), (unsigned) ((left_s + 59) / 60));
+    } else {
+      snprintf(sleep_text, sizeof(sleep_text), "%s", tr("Sleep timer: off"));
+    }
+    set_label_text(s_ui.radio_sleep_label, sleep_text);
+    if (on && !alarm_owns_audio) {
+      lv_obj_remove_state(s_ui.radio_sleep_button, LV_STATE_DISABLED);
+    } else {
+      lv_obj_add_state(s_ui.radio_sleep_button, LV_STATE_DISABLED);
+    }
+  }
+}
+
+/* Each tap moves to the next longer time; past the longest it switches off. */
+static void radio_sleep_event_cb(lv_event_t *event)
+{
+  LV_UNUSED(event);
+  static const uint16_t CHOICES[] = { 15, 30, 45, 60, 90 };
+  const uint32_t left_s = audio_radio_sleep_remaining_s();
+  const uint32_t left_min = (left_s + 59) / 60;
+  uint16_t next = 0;
+  for (size_t i = 0; i < sizeof(CHOICES) / sizeof(CHOICES[0]); ++i) {
+    if (left_s == 0 || CHOICES[i] > left_min) {
+      next = CHOICES[i];
+      break;
+    }
+  }
+  audio_radio_set_sleep_timer(next);   /* 0 = off */
+  refresh_radio_view();
 }
 
 static void radio_station_step_event_cb(lv_event_t *event)
@@ -4064,6 +4101,20 @@ static void build_radio_view(lv_obj_t *parent)
   );
   lv_obj_set_width(s_ui.radio_status_label, LV_PCT(100));
   lv_obj_align(s_ui.radio_status_label, LV_ALIGN_CENTER, 0, 130);
+
+  s_ui.radio_sleep_button = lv_button_create(s_ui.radio_view);
+  lv_obj_set_size(s_ui.radio_sleep_button, 260, 56);
+  lv_obj_align(s_ui.radio_sleep_button, LV_ALIGN_CENTER, 0, 200);
+  lv_obj_set_style_radius(s_ui.radio_sleep_button, 28, 0);
+  lv_obj_set_style_bg_color(s_ui.radio_sleep_button, lv_color_hex(0x17263b), 0);
+  lv_obj_set_style_bg_opa(s_ui.radio_sleep_button, LV_OPA_COVER, 0);
+  lv_obj_set_style_bg_opa(s_ui.radio_sleep_button, LV_OPA_50, LV_STATE_DISABLED);
+  lv_obj_set_style_shadow_width(s_ui.radio_sleep_button, 0, 0);
+  lv_obj_add_event_cb(s_ui.radio_sleep_button, radio_sleep_event_cb, LV_EVENT_CLICKED, NULL);
+  s_ui.radio_sleep_label = create_label(
+    s_ui.radio_sleep_button, &lv_font_montserrat_24, lv_color_white(), LV_TEXT_ALIGN_CENTER, "Sleep timer: off"
+  );
+  lv_obj_center(s_ui.radio_sleep_label);
 }
 
 /* Settings sits above home: swipe up returns, like the Pi. Only presses on

@@ -16,9 +16,10 @@ This target includes:
 - On-device WiFi provisioning (network scan + on-screen keyboard) and location setup/geocoding, driven by a touch UI
 - House messaging: the full JSON API (`/api/messages`, `/api/message-targets`, `/api/message-runtime`, ack/deactivate/sync) plus UDP hub discovery/election for shared mode across multiple clocks
 - A web page at `http://<device-ip>/` (or `/messages`) with three tabs: **Messages** (the composer, same as the Pi's `/messages` page), **Settings** (the settings screen plus alarm and volume, via `/api/settings` and `/api/alarm`), and **Radio** (station list, via `/api/radio/...`)
-- Alarm (beep or internet radio) and an internet radio screen with a volume arc; MP3 streams only (minimp3)
+- Four alarms, each with its own time, weekdays (no day selected = rings once, then switches itself off) and sound (beep or internet radio); adjustable snooze length (5-30 min). Set on the clock (Settings -> Alarm Settings) or on the web page. Firmware from before this keeps its single alarm as alarm 1, ringing every day
+- An internet radio screen with a volume arc and a sleep timer (15-90 min, fades out over the last 30 s); MP3 streams only (minimp3)
 - A user-editable radio station list (max 16, stored in NVS), searchable via radio-browser.info on the web page
-- English and Dutch UI (`main/i18n*.{c,h,inc}`)
+- English and Dutch, on the clock (`main/i18n*.{c,h,inc}`) and on the web page (which follows the clock's language). English is the default, also after a factory reset
 - Finding the web page: the clock's host name comes from its room name (`weerklok-<room>`, or `weerklok` for the default name); it is the DHCP host name and is announced over mDNS, so the page opens at `http://weerklok-<room>.local/`. **Settings → Web Page** on the clock shows a QR code with the IP address (`main/device_discovery.*`, `main/app_ui_device.*`)
 - Factory reset: **Settings → Factory Reset** (with confirmation), or hold the BOOT button (GPIO35) for 10 s while the clock runs; erases NVS and restarts into setup
 - NVS-backed device config with boot-count persistence
@@ -28,7 +29,6 @@ Known gaps:
 
 - No wireless OTA firmware updates yet -- updating means re-running `scripts/setup.sh` with the board plugged in over USB
 - The prebuilt firmware in `docs/firmware/` (browser installer) is still a chip revision v1.x build and won't install on v3.x boards
-- The web page is English only, also when the clock is set to Dutch
 
 ## Chip revision (v1.x vs v3.x)
 
@@ -117,6 +117,8 @@ Sources:
   Settings and alarm API for the Settings tab (`/api/settings`, `/api/alarm`)
 - `main/radio_web.*`, `main/radio_stations.*`
   Radio API for the Radio tab (`/api/radio/...`) and the user-editable station list in NVS
+- `main/audio_alarm.*`, `main/alarm_schedule.*`
+  Alarms, snooze, radio playback and the sleep timer; `alarm_schedule.c` is the IDF-free "when does it ring" logic, tested by `tests/test_alarm_schedule.c`
 - `main/weather_client.*`
   Open-Meteo forecast fetch
 - `main/bsp_shims.h`

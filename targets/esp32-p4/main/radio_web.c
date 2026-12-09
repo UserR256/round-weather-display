@@ -69,6 +69,7 @@ static cJSON *stations_response(void) {
   if (json == NULL) return NULL;
   cJSON_AddNumberToObject(json, "selected", (double) audio_radio_get_station());
   cJSON_AddStringToObject(json, "state", radio_state_name(audio_radio_get_state()));
+  cJSON_AddNumberToObject(json, "sleepRemaining", (double) audio_radio_sleep_remaining_s());   // seconds, 0 = off
   return json;
 }
 
@@ -115,6 +116,21 @@ static esp_err_t stations_reset_handler(httpd_req_t *req) {
 static esp_err_t play_handler(httpd_req_t *req) {
   cJSON *body = read_json_body(req);
   if (body == NULL) return ESP_OK;
+
+  // { "sleepMinutes": n } sets the sleep timer (0 = off) while the radio plays.
+  const cJSON *sleep_item = cJSON_GetObjectItemCaseSensitive(body, "sleepMinutes");
+  if (sleep_item != NULL) {
+    if (!cJSON_IsNumber(sleep_item) || sleep_item->valuedouble < 0 || sleep_item->valuedouble > 24 * 60) {
+      cJSON_Delete(body);
+      return send_error(req, "400 Bad Request", "Sleep timer must be 0-1440 minutes");
+    }
+    uint16_t minutes = (uint16_t) sleep_item->valuedouble;
+    cJSON_Delete(body);
+    if (audio_radio_set_sleep_timer(minutes) != ESP_OK) {
+      return send_error(req, "409 Conflict", "Start the radio first");
+    }
+    return send_json(req, "200 OK", stations_response());
+  }
 
   if (cJSON_IsTrue(cJSON_GetObjectItemCaseSensitive(body, "stop"))) {
     cJSON_Delete(body);

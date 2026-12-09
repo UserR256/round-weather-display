@@ -13,6 +13,7 @@ idf_component_register(
     "app_benchmark.c"
     "app_parity_lab.c"
     "app_ui.c"
+    "alarm_schedule.c"
     "app_ui_alarm.c"
     "app_ui_device.c"
     "audio_beep.c"

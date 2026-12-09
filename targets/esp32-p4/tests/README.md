@@ -63,3 +63,12 @@ cd targets/esp32-p4/tests
 cc -std=gnu11 -I../main test_night_schedule.c ../main/night_schedule.c -lm -o /tmp/test_night_schedule && /tmp/test_night_schedule
 ```
 
+
+## Alarm schedule
+
+`test_alarm_schedule.c` checks `main/alarm_schedule.c` (weekdays, one-off
+alarms, "next alarm"). It needs nothing but a C compiler:
+
+```bash
+cc -std=c11 -Wall -Wextra -I../main test_alarm_schedule.c ../main/alarm_schedule.c && ./a.out
+```
