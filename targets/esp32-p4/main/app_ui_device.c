@@ -19,6 +19,12 @@
 #define HAVE_QRCODE 0
 #endif
 
+/* The panels are created when they are opened and deleted when they close.
+ * LVGL allocates through malloc, which puts small blocks in internal RAM, and
+ * that internal RAM is what the radio's I2S DMA buffers need: kept around from
+ * boot, these panels (and the QR code buffer) left too little for the radio. */
+static lv_obj_t *s_parent = NULL;
+
 static lv_obj_t *s_web_panel = NULL;
 static lv_obj_t *s_qr = NULL;
 static lv_obj_t *s_ip_label = NULL;
@@ -65,10 +71,13 @@ static lv_obj_t *make_button(lv_obj_t *parent, const char *text, uint32_t bg, lv
   return btn;
 }
 
-static void hide_cb(lv_event_t *e) {
-  lv_obj_t *panel = (lv_obj_t *) lv_event_get_user_data(e);
-  if (panel != NULL) lv_obj_add_flag(panel, LV_OBJ_FLAG_HIDDEN);
+static void make_panel_visible(lv_obj_t *panel) {
+  lv_obj_clear_flag(panel, LV_OBJ_FLAG_HIDDEN);
+  lv_obj_move_foreground(panel);
 }
+
+static void close_web_panel(void);
+static void close_reset_panel(void);
 
 // ---- web page panel -------------------------------------------------------------
 
@@ -90,11 +99,9 @@ static void refresh_web_panel(void) {
   lv_label_set_text(s_local_label, local_url);
 }
 
-void show_web_page_panel(void) {
-  if (s_web_panel == NULL) return;
-  refresh_web_panel();
-  lv_obj_clear_flag(s_web_panel, LV_OBJ_FLAG_HIDDEN);
-  lv_obj_move_foreground(s_web_panel);
+static void web_close_cb(lv_event_t *e) {
+  (void) e;
+  close_web_panel();
 }
 
 static void create_web_panel(lv_obj_t *parent) {
@@ -131,8 +138,26 @@ static void create_web_panel(lv_obj_t *parent) {
   s_local_label = make_label(s_web_panel, &lv_font_montserrat_18, lv_color_white());
   lv_obj_align(s_local_label, LV_ALIGN_TOP_MID, 0, 392);
 
-  lv_obj_t *close = make_button(s_web_panel, tr("Close"), 0x37474f, hide_cb, s_web_panel);
+  lv_obj_t *close = make_button(s_web_panel, tr("Close"), 0x37474f, web_close_cb, NULL);
   lv_obj_align(close, LV_ALIGN_BOTTOM_MID, 0, -12);
+}
+
+void show_web_page_panel(void) {
+  if (s_parent == NULL) return;
+  if (s_web_panel == NULL) create_web_panel(s_parent);
+  refresh_web_panel();
+  make_panel_visible(s_web_panel);
+}
+
+static void close_web_panel(void) {
+  if (s_web_panel == NULL) return;
+  // async: the Close button that called us is a child of the panel
+  lv_obj_delete_async(s_web_panel);
+  s_web_panel = NULL;
+  s_qr = NULL;
+  s_ip_label = NULL;
+  s_local_label = NULL;
+  s_hint_label = NULL;
 }
 
 // ---- factory reset panel ----------------------------------------------------------
@@ -144,14 +169,9 @@ static void erase_cb(lv_event_t *e) {
   device_factory_reset_async(800);   // let the message draw first
 }
 
-void show_factory_reset_panel(void) {
-  if (s_reset_panel == NULL) return;
-  lv_label_set_text(s_reset_text,
-    tr("Erase all settings?\nWi-Fi, location, radio stations, alarm and messages are removed. "
-       "The clock restarts and opens the setup."));
-  lv_obj_clear_flag(s_reset_buttons, LV_OBJ_FLAG_HIDDEN);
-  lv_obj_clear_flag(s_reset_panel, LV_OBJ_FLAG_HIDDEN);
-  lv_obj_move_foreground(s_reset_panel);
+static void reset_cancel_cb(lv_event_t *e) {
+  (void) e;
+  close_reset_panel();
 }
 
 static void create_reset_panel(lv_obj_t *parent) {
@@ -171,11 +191,29 @@ static void create_reset_panel(lv_obj_t *parent) {
   lv_obj_set_size(s_reset_buttons, 420, 60);
   lv_obj_align(s_reset_buttons, LV_ALIGN_BOTTOM_MID, 0, -10);
 
-  lv_obj_t *cancel = make_button(s_reset_buttons, tr("Cancel"), 0x37474f, hide_cb, s_reset_panel);
+  lv_obj_t *cancel = make_button(s_reset_buttons, tr("Cancel"), 0x37474f, reset_cancel_cb, NULL);
   lv_obj_align(cancel, LV_ALIGN_LEFT_MID, 10, 0);
 
   lv_obj_t *erase = make_button(s_reset_buttons, tr("Erase"), DANGER, erase_cb, NULL);
   lv_obj_align(erase, LV_ALIGN_RIGHT_MID, -10, 0);
+}
+
+void show_factory_reset_panel(void) {
+  if (s_parent == NULL) return;
+  if (s_reset_panel == NULL) create_reset_panel(s_parent);
+  lv_label_set_text(s_reset_text,
+    tr("Erase all settings?\nWi-Fi, location, radio stations, alarm and messages are removed. "
+       "The clock restarts and opens the setup."));
+  lv_obj_clear_flag(s_reset_buttons, LV_OBJ_FLAG_HIDDEN);
+  make_panel_visible(s_reset_panel);
+}
+
+static void close_reset_panel(void) {
+  if (s_reset_panel == NULL) return;
+  lv_obj_delete_async(s_reset_panel);   // called from its own Cancel button
+  s_reset_panel = NULL;
+  s_reset_text = NULL;
+  s_reset_buttons = NULL;
 }
 
 // ---- BOOT button countdown --------------------------------------------------------
@@ -200,12 +238,16 @@ static void create_countdown_panel(void) {
 }
 
 void update_reset_countdown(uint32_t held_s) {
-  if (s_countdown_panel == NULL) return;
-
   if (held_s < DEVICE_RESET_COUNTDOWN_S) {
-    lv_obj_add_flag(s_countdown_panel, LV_OBJ_FLAG_HIDDEN);
+    if (s_countdown_panel != NULL) {
+      lv_obj_delete(s_countdown_panel);
+      s_countdown_panel = NULL;
+      s_countdown_number = NULL;
+      s_countdown_text = NULL;
+    }
     return;
   }
+  if (s_countdown_panel == NULL) create_countdown_panel();
 
   if (held_s >= DEVICE_RESET_HOLD_S) {
     lv_label_set_text(s_countdown_number, "");
@@ -222,7 +264,6 @@ void update_reset_countdown(uint32_t held_s) {
 }
 
 void create_device_panels(lv_obj_t *parent) {
-  create_web_panel(parent);
-  create_reset_panel(parent);
-  create_countdown_panel();
+  // Only remembers where the panels go; they are built when opened.
+  s_parent = parent;
 }
