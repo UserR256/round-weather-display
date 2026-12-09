@@ -21,7 +21,6 @@ static const char *TAG = "discovery";
 
 #define HOSTNAME_BASE   "weerklok"
 #define BOOT_BUTTON_GPIO GPIO_NUM_35   // BOOT button on the Waveshare ESP32-P4 boards (strapping pin)
-#define RESET_HOLD_S    10
 
 static char s_hostname[DISCOVERY_HOSTNAME_MAX] = HOSTNAME_BASE;
 static bool s_mdns_started = false;
@@ -149,7 +148,7 @@ uint32_t device_reset_button_poll(void) {
   }
   if (!armed) return 0;
   held_s++;
-  if (held_s == 3) ESP_LOGW(TAG, "BOOT button held: keep holding for a factory reset");
-  if (held_s >= RESET_HOLD_S) device_factory_reset_async(0);
+  if (held_s == DEVICE_RESET_COUNTDOWN_S) ESP_LOGW(TAG, "BOOT button held: keep holding for a factory reset");
+  if (held_s >= DEVICE_RESET_HOLD_S) device_factory_reset_async(800);   // let the countdown show "Erasing" first
   return held_s;
 }

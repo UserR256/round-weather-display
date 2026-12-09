@@ -21,6 +21,11 @@
 
 #define DISCOVERY_HOSTNAME_MAX 32
 
+// Seconds the BOOT button must be held for a factory reset, and from which
+// second on the screen shows a countdown (shorter presses show nothing).
+#define DEVICE_RESET_HOLD_S       10
+#define DEVICE_RESET_COUNTDOWN_S  3
+
 // Host name for this config (lower case, a-z 0-9 and '-').
 void discovery_hostname(const device_config_t *config, char *out, size_t out_size);
 

@@ -1,5 +1,6 @@
 #include "app_ui_device.h"
 
+#include <stdio.h>
 #include <string.h>
 
 #include "device_discovery.h"
@@ -27,6 +28,10 @@ static lv_obj_t *s_hint_label = NULL;
 static lv_obj_t *s_reset_panel = NULL;
 static lv_obj_t *s_reset_text = NULL;
 static lv_obj_t *s_reset_buttons = NULL;
+
+static lv_obj_t *s_countdown_panel = NULL;
+static lv_obj_t *s_countdown_number = NULL;
+static lv_obj_t *s_countdown_text = NULL;
 
 // ---- helpers ------------------------------------------------------------------
 
@@ -173,7 +178,51 @@ static void create_reset_panel(lv_obj_t *parent) {
   lv_obj_align(erase, LV_ALIGN_RIGHT_MID, -10, 0);
 }
 
+// ---- BOOT button countdown --------------------------------------------------------
+
+// Lives on the top layer, so it shows over the clock, the settings and popups.
+static void create_countdown_panel(void) {
+  s_countdown_panel = make_panel(lv_layer_top(), 440, 300);
+  lv_obj_set_style_border_color(s_countdown_panel, lv_color_hex(DANGER), 0);
+  lv_obj_set_style_border_width(s_countdown_panel, 4, 0);
+
+  lv_obj_t *title = make_label(s_countdown_panel, &lv_font_montserrat_24, lv_color_white());
+  lv_label_set_text(title, tr("Factory Reset"));
+  lv_obj_align(title, LV_ALIGN_TOP_MID, 0, 8);
+
+  s_countdown_number = make_label(s_countdown_panel, &lv_font_montserrat_48, lv_color_hex(0xef5350));
+  lv_obj_align(s_countdown_number, LV_ALIGN_TOP_MID, 0, 56);
+
+  s_countdown_text = make_label(s_countdown_panel, &lv_font_montserrat_18, lv_color_white());
+  lv_label_set_long_mode(s_countdown_text, LV_LABEL_LONG_WRAP);
+  lv_obj_set_width(s_countdown_text, 380);
+  lv_obj_align(s_countdown_text, LV_ALIGN_TOP_MID, 0, 130);
+}
+
+void update_reset_countdown(uint32_t held_s) {
+  if (s_countdown_panel == NULL) return;
+
+  if (held_s < DEVICE_RESET_COUNTDOWN_S) {
+    lv_obj_add_flag(s_countdown_panel, LV_OBJ_FLAG_HIDDEN);
+    return;
+  }
+
+  if (held_s >= DEVICE_RESET_HOLD_S) {
+    lv_label_set_text(s_countdown_number, "");
+    lv_label_set_text(s_countdown_text, tr("Erasing all settings...\nThe clock restarts and opens the setup."));
+  } else {
+    char number[8];
+    snprintf(number, sizeof(number), "%lu", (unsigned long) (DEVICE_RESET_HOLD_S - held_s));
+    lv_label_set_text(s_countdown_number, number);
+    lv_label_set_text(s_countdown_text,
+      tr("Keep holding the BOOT button to erase all settings.\nRelease it to cancel."));
+  }
+  lv_obj_clear_flag(s_countdown_panel, LV_OBJ_FLAG_HIDDEN);
+  lv_obj_move_foreground(s_countdown_panel);
+}
+
 void create_device_panels(lv_obj_t *parent) {
   create_web_panel(parent);
   create_reset_panel(parent);
+  create_countdown_panel();
 }

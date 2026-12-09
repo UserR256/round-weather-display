@@ -161,6 +161,7 @@
   { "Erase", "Wissen" },
   { "Erase all settings?\nWi-Fi, location, radio stations, alarm and messages are removed. The clock restarts and opens the setup.", "Alle instellingen wissen?\nWifi, locatie, radiozenders, wekker en berichten worden verwijderd. De klok start opnieuw en opent de installatie." },
   { "Erasing all settings...\nThe clock restarts and opens the setup.", "Alle instellingen worden gewist...\nDe klok start opnieuw en opent de installatie." },
+  { "Keep holding the BOOT button to erase all settings.\nRelease it to cancel.", "Blijf de BOOT-knop ingedrukt houden om alle instellingen te wissen.\nLaat los om te annuleren." },
   { "Alarm is ringing", "Wekker gaat af" },
   { "Alarm!", "Wekker!" },
   { "Alarm: OFF", "Wekker: UIT" },
