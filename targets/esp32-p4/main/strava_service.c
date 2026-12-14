@@ -13,6 +13,7 @@
 #include "cJSON.h"
 #include "connectivity.h"
 #include "esp_crt_bundle.h"
+#include "esp_heap_caps.h"
 #include "esp_http_client.h"
 #include "esp_log.h"
 #include "esp_timer.h"
@@ -29,6 +30,11 @@ static const char *TAG = "rwd_strava";
 #define STRAVA_RETRY_INTERVAL_US (2LL * 60 * 1000000)
 #define STRAVA_LOCK_MS 250
 #define STRAVA_MAX_DECODED_POINTS 4000
+/* The task stack lives in PSRAM: internal RAM (and its DMA-capable part) is
+ * needed by the I2S audio buffers of the radio and the alarm. */
+#define STRAVA_STACK_SIZE 10240
+#define STRAVA_CODE_MAX 128
+#define STRAVA_EXCHANGE_WAIT_MS 25000
 
 typedef struct {
   char client_id[STRAVA_CLIENT_ID_LEN];
@@ -48,6 +54,18 @@ static time_t s_access_expires_at;
 static volatile bool s_refresh_requested;
 static bool s_task_started;
 static bool s_demo;
+static StackType_t *s_task_stack;
+static StaticTask_t s_task_tcb;
+
+/* A code from the web page, traded for tokens on the Strava task so the TLS
+ * request never runs on the (internal RAM) web server stack. */
+static struct {
+  bool pending;
+  bool done;
+  esp_err_t result;
+  char code[STRAVA_CODE_MAX];
+  char error[160];
+} s_exchange;
 
 /* ---- small helpers -------------------------------------------------------- */
 
@@ -206,7 +224,9 @@ static esp_err_t http_event(esp_http_client_event_t *event)
     response->overflow = true;
     return ESP_OK;
   }
-  char *grown = realloc(response->data, response->length + (size_t) event->data_len + 1);
+  /* PSRAM: small blocks would otherwise land in internal RAM */
+  char *grown = heap_caps_realloc(response->data, response->length + (size_t) event->data_len + 1,
+                                  MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
   if (grown == NULL) {
     response->overflow = true;
     return ESP_ERR_NO_MEM;
@@ -229,8 +249,8 @@ static cJSON *strava_request(const char *url, const char *access_token, const ch
     .event_handler = http_event,
     .user_data = &response,
     .timeout_ms = STRAVA_HTTP_TIMEOUT_MS,
-    .buffer_size = 2048,
-    .buffer_size_tx = 2048,
+    .buffer_size = 1024,
+    .buffer_size_tx = 1024,
     .crt_bundle_attach = esp_crt_bundle_attach,
     .method = form != NULL ? HTTP_METHOD_POST : HTTP_METHOD_GET,
   };
@@ -339,7 +359,7 @@ static esp_err_t refresh_access_token(const strava_store_t *store)
   return err;
 }
 
-esp_err_t strava_connect_with_code(const char *code, char *error, size_t error_size)
+static esp_err_t exchange_code(const char *code, char *error, size_t error_size)
 {
   if (error != NULL && error_size > 0) error[0] = '\0';
   strava_store_t store;
@@ -386,6 +406,78 @@ esp_err_t strava_connect_with_code(const char *code, char *error, size_t error_s
     snprintf(error, error_size, "Saving the Strava keys failed.");
   }
   return err;
+}
+
+esp_err_t strava_connect_with_code(const char *code, char *error, size_t error_size)
+{
+  if (error != NULL && error_size > 0) error[0] = '\0';
+  if (code == NULL || code[0] == '\0' || strlen(code) >= STRAVA_CODE_MAX) {
+    snprintf(error, error_size, "No authorization code found.");
+    return ESP_ERR_INVALID_ARG;
+  }
+  if (!s_task_started) {
+    return exchange_code(code, error, error_size);   /* no task (Linux --demo): do it here */
+  }
+
+  if (!lock()) return ESP_ERR_TIMEOUT;
+  if (s_exchange.pending) {
+    unlock();
+    snprintf(error, error_size, "Already connecting, try again in a moment.");
+    return ESP_ERR_INVALID_STATE;
+  }
+  snprintf(s_exchange.code, sizeof(s_exchange.code), "%s", code);
+  s_exchange.error[0] = '\0';
+  s_exchange.done = false;
+  s_exchange.pending = true;
+  unlock();
+
+  for (int waited = 0; waited < STRAVA_EXCHANGE_WAIT_MS; waited += 100) {
+    vTaskDelay(pdMS_TO_TICKS(100));
+    if (!lock()) continue;
+    if (s_exchange.done) {
+      esp_err_t result = s_exchange.result;
+      snprintf(error, error_size, "%s", s_exchange.error);
+      s_exchange.pending = false;
+      s_exchange.done = false;
+      unlock();
+      return result;
+    }
+    unlock();
+  }
+  if (lock()) {
+    s_exchange.pending = false;   /* a late answer is dropped */
+    unlock();
+  }
+  snprintf(error, error_size, "Strava did not answer in time. Try connecting again.");
+  return ESP_ERR_TIMEOUT;
+}
+
+/* Runs a queued code exchange; called on the Strava task. */
+static void run_pending_exchange(void)
+{
+  char code[STRAVA_CODE_MAX];
+  if (!lock()) return;
+  bool todo = s_exchange.pending && !s_exchange.done;
+  snprintf(code, sizeof(code), "%s", s_exchange.code);
+  unlock();
+  if (!todo) return;
+
+  char error[sizeof(s_exchange.error)] = "";
+  esp_err_t result;
+  if (!connectivity_is_wifi_connected()) {
+    snprintf(error, sizeof(error), "The clock has no internet connection.");
+    result = ESP_ERR_INVALID_STATE;
+  } else {
+    result = exchange_code(code, error, sizeof(error));
+  }
+  if (lock()) {
+    if (s_exchange.pending) {
+      s_exchange.result = result;
+      snprintf(s_exchange.error, sizeof(s_exchange.error), "%s", error);
+      s_exchange.done = true;
+    }
+    unlock();
+  }
 }
 
 esp_err_t strava_disconnect(void)
@@ -624,8 +716,13 @@ static void strava_task(void *arg)
   bool ever_ok = false;
   bool last_failed = false;
 
+  int tick = 0;
   while (true) {
-    vTaskDelay(pdMS_TO_TICKS(1000));
+    vTaskDelay(pdMS_TO_TICKS(250));
+    run_pending_exchange();   /* answered within a quarter second */
+    if (++tick % 4 != 0) {
+      continue;   /* the rest once a second */
+    }
 
     bool configured = false;
     if (lock()) {
@@ -686,7 +783,11 @@ esp_err_t strava_service_init(void)
 esp_err_t strava_service_start(void)
 {
   if (s_task_started || s_demo) return ESP_OK;
-  if (xTaskCreate(strava_task, "rwd_strava", 8192, NULL, 3, NULL) != pdPASS) {
+  if (s_task_stack == NULL) {
+    s_task_stack = heap_caps_malloc(STRAVA_STACK_SIZE, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+  }
+  if (s_task_stack == NULL
+      || xTaskCreateStatic(strava_task, "rwd_strava", STRAVA_STACK_SIZE, NULL, 3, s_task_stack, &s_task_tcb) == NULL) {
     return ESP_ERR_NO_MEM;
   }
   s_task_started = true;

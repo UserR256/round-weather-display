@@ -96,7 +96,8 @@ esp_err_t strava_settings_update(const char *client_id, const char *client_secre
                                  int32_t goal, const char *sport);
 
 // Trades an authorization code (from Strava's redirect) for tokens and stores
-// them. Blocks for the HTTPS request. On failure `error` says why.
+// them. The HTTPS request runs on the Strava task (stack in PSRAM); this call
+// waits for it, up to 25 s. On failure `error` says why.
 esp_err_t strava_connect_with_code(const char *code, char *error, size_t error_size);
 
 // Forgets the tokens and the athlete (client id and secret stay).
