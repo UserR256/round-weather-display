@@ -24,7 +24,8 @@ You can build it with a Raspberry Pi and round HDMI touchscreen, or use the Wave
 - Settings and WiFi setup from the touchscreen
 - An alarm with a beep or internet radio, with volume control on the screen
 - Internet radio with your own station list, picked from a search by country or name, or added as a stream URL
-- A web page on the clock with Messages, Settings, and Radio tabs, so you don't have to type on the round screen
+- Strava: your year total with a goal ring and your latest activity with its route, one swipe up from the clock
+- A web page on the clock with Messages, Settings, Radio, and Strava tabs, so you don't have to type on the round screen
 - English or Dutch on the clock
 - Automatic startup when you power it on
 
@@ -119,6 +120,8 @@ Your chosen clock face is the home screen. Everything else is one or two swipes 
 | Settings | Swipe up, or tap Cancel | Return to the clock |
 | Conditions | Swipe left | Open the radio |
 | Radio | Swipe right | Go back to the weather |
+| Clock | Swipe up | Open Strava |
+| Strava | Swipe down | Return to the clock |
 
 Tap an unread message to mark it read and return to the clock.
 
@@ -140,6 +143,20 @@ Set the alarm under **Settings → Alarm Settings** or on the web page: a time, 
 
 The station list starts with a few Dutch stations. Edit it on the web page's **Radio** tab: search by country (pick only a country for its most popular stations) or by name via [radio-browser.info](https://www.radio-browser.info/), paste a stream URL, reorder, test on the clock, and **Save list**. Up to 16 stations; only MP3 streams play, and playlist links (`.m3u`, `.pls`) or HLS (`.m3u8`) are refused.
 
+### Strava
+
+Swipe up from the clock to see your Strava year: the distance so far for running, cycling or swimming, a ring that fills toward your yearly goal, the number of activities and moving time, and your latest activity with its route. Activities without a route (indoor, treadmill) show your last four weeks instead.
+
+Connect it once on the web page's **Strava** tab:
+
+1. Create your own API app at [strava.com/settings/api](https://www.strava.com/settings/api). Set **Authorization Callback Domain** to the clock's address as the Strava tab shows it (for example `192.168.1.80` or `weerklok-bedroom.local`).
+2. Enter the Client ID and Client Secret, pick the sport and your yearly goal, and **Save**.
+3. Click **Connect with Strava** and authorize. Strava sends you back to the clock, which keeps its own key from then on.
+
+If Strava won't accept the clock's address as callback domain, use `localhost` instead, click **Connect via localhost**, and paste the address you land on (an error page is expected) under **Finish connecting**.
+
+The clock updates every 30 minutes. Strava's year totals only count activities that are visible to Everyone. The keys are stored on the clock and erased by a factory reset.
+
 ## 💬 Household Messages
 
 You can leave a message on the clock from a browser on the same home network. Open the address for your device:
@@ -154,15 +171,16 @@ If you have more than one clock, enable shared messaging in the settings. Give e
 
 ## 🌐 The clock's web page
 
-Open `http://<device-ip>/` in a browser on the same network. The page has three tabs:
+Open `http://<device-ip>/` in a browser on the same network. The page has four tabs:
 
 | Tab | What you can do |
 | --- | --- |
 | **Messages** | Send and clear household messages |
 | **Settings** | Room name, clock face, time format, language, location, units, nightshift with start and end time, house messages, device ID, plus the alarm and volume. Saving restarts the clock; the page waits until it's back. Alarm and volume apply straight away. |
 | **Radio** | Find, add, reorder, and test stations, then save the list |
+| **Strava** | Connect your Strava account, pick the sport and set a yearly goal |
 
-You can link to a tab directly: `http://<device-ip>/#settings` or `#radio`.
+You can link to a tab directly: `http://<device-ip>/#settings`, `#radio` or `#strava`.
 
 ## ⚙️ Configuration
 

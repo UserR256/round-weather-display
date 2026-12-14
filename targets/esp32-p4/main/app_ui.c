@@ -50,6 +50,7 @@
 #include "message_service.h"
 #include "weather_icon_names.h"
 #include "app_ui_alarm.h"
+#include "app_ui_strava.h"
 #include "app_ui_device.h"
 #include "i18n.h"
 #include "audio_alarm.h"
@@ -129,7 +130,7 @@
 #define EDGE_INDICATOR_PULSE_MAX_OPA 255
 #define EDGE_INDICATOR_IMPORTANT_NIGHT_TINT_OPA LV_OPA_COVER
 #define FADE_IMAGE_MAX 72
-#define NIGHT_TWIN_MAX 8
+#define NIGHT_TWIN_MAX 10
 #define EDGE_INDICATOR_UNREAD_NIGHT_TINT_OPA LV_OPA_COVER
 #define EDGE_INDICATOR_PULSE_DURATION_MS 900
 /* Unlike ANALOG_FACE_SIZE, nothing here has a rotating-hand pivot calibrated
@@ -237,7 +238,8 @@ typedef enum {
   APP_VIEW_FORECAST,
   APP_VIEW_CONDITIONS,
   APP_VIEW_MESSAGE,
-  APP_VIEW_RADIO
+  APP_VIEW_RADIO,
+  APP_VIEW_STRAVA
 } app_view_mode_t;
 
 typedef struct {
@@ -342,6 +344,7 @@ typedef struct {
   lv_obj_t *digital_weather_indicator;
   lv_obj_t *message_stage_image;
   lv_obj_t *radio_view;
+  lv_obj_t *strava_view;
   lv_obj_t *radio_stage_image;
   lv_obj_t *radio_title_label;
   lv_obj_t *radio_status_label;
@@ -2707,6 +2710,7 @@ static void setup_night_fade(void)
   add_night_twin(s_ui.conditions_stage_image, &round_stage_night, LV_ALIGN_CENTER, 0, 0, false);
   add_night_twin(s_ui.message_stage_image, &round_stage_night, LV_ALIGN_CENTER, 0, 0, false);
   add_night_twin(s_ui.radio_stage_image, &round_stage_night, LV_ALIGN_CENTER, 0, 0, false);
+  add_night_twin(strava_view_stage_image(), &round_stage_night, LV_ALIGN_CENTER, 0, 0, false);
   collect_fade_images(s_ui.stage);
   set_filter_tree(s_ui.stage, night_fade_style(), true);
 }
@@ -2785,6 +2789,9 @@ static void apply_view_night_state(bool active)
   apply_forecast_night_state(active);
   apply_message_night_state(active);
   apply_radio_night_state(active);
+  if (s_ui.current_view == APP_VIEW_STRAVA) {
+    strava_view_refresh(&s_ui.config_snapshot, active);
+  }
   apply_status_night_state(active);
   apply_conditions_colors();
   update_message_indicator_state();
@@ -2855,6 +2862,15 @@ static void set_view_mode(app_view_mode_t next_view)
     }
   }
 
+  if (s_ui.strava_view != NULL) {
+    if (next_view == APP_VIEW_STRAVA) {
+      strava_view_refresh(&s_ui.config_snapshot, s_ui.night_overlay_active);
+      lv_obj_clear_flag(s_ui.strava_view, LV_OBJ_FLAG_HIDDEN);
+    } else {
+      lv_obj_add_flag(s_ui.strava_view, LV_OBJ_FLAG_HIDDEN);
+    }
+  }
+
   if (s_ui.status_stack != NULL) {
     if (next_view == APP_VIEW_MESSAGE) {
       lv_obj_add_flag(s_ui.status_stack, LV_OBJ_FLAG_HIDDEN);
@@ -2890,7 +2906,7 @@ static int weather_row_index(app_view_mode_t view)
  *   right -> messages
  *   left  -> forecast -> conditions (conditions first during an alert)
  *   down  -> Settings (anywhere on the face)
- * Swipe up from home is reserved for a future view below home. */
+ *   up    -> Strava (below home; swipe down returns) */
 static void handle_swipe(int delta_x, int delta_y)
 {
   if (is_setup_overlay_visible()) {
@@ -2937,6 +2953,10 @@ static void handle_swipe(int delta_x, int delta_y)
   if (abs_y >= SWIPE_THRESHOLD_PX && (abs_y * 10) > (abs_x * SWIPE_AXIS_RATIO_X10)) {
     if (is_home && delta_y > 0) {
       open_setup_overlay();
+    } else if (is_home && delta_y < 0) {
+      set_view_mode(APP_VIEW_STRAVA);
+    } else if (s_ui.current_view == APP_VIEW_STRAVA && delta_y > 0) {
+      set_view_mode(s_ui.last_home_view);
     }
   }
 }
@@ -5159,6 +5179,7 @@ static void build_app_shell(const device_config_t *config)
   yield_ui_bootstrap();
   build_message_view(s_ui.stage);
   yield_ui_bootstrap();
+  s_ui.strava_view = strava_view_create(s_ui.stage);   /* no controls: below the gesture layer */
   build_gesture_layer(s_ui.stage);
   /* After the gesture layer so its button receives touches; see build_radio_view. */
   build_radio_view(s_ui.stage);
@@ -5175,8 +5196,7 @@ static void build_app_shell(const device_config_t *config)
   } else {
     s_ui.last_home_view = APP_VIEW_DIGITAL;
     set_view_mode(APP_VIEW_DIGITAL);
-  }
-}
+  }}
 
 esp_err_t app_ui_show_boot_screen(const device_config_t *config, bool touch_ready)
 {
@@ -5229,6 +5249,9 @@ esp_err_t app_ui_update_runtime(
 
   if (s_ui.current_view == APP_VIEW_RADIO) {
     refresh_radio_view();   /* connecting -> playing / failed, driven by the audio task */
+  }
+  if (s_ui.current_view == APP_VIEW_STRAVA) {
+    strava_view_refresh(config, s_ui.night_overlay_active);   /* new totals from the Strava task */
   }
 
   /* The volume can also change from the web page; follow it unless a finger

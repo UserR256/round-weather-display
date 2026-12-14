@@ -33,6 +33,8 @@
 #include "radio_web.h"
 #include "device_discovery.h"
 #include "settings_web.h"
+#include "strava_service.h"
+#include "strava_web.h"
 #include "weather_client.h"
 
 static const char *TAG = "rwd_esp32_p4";
@@ -451,6 +453,11 @@ void app_main(void)
   }
   if (settings_web_register(message_service_http_server(), &s_device_config) != ESP_OK) {
     ESP_LOGW(TAG, "Settings web API unavailable");
+  }
+  if (strava_service_init() != ESP_OK
+      || strava_web_register(message_service_http_server(), &s_device_config) != ESP_OK
+      || strava_service_start() != ESP_OK) {
+    ESP_LOGW(TAG, "Strava unavailable");   /* not fatal: only the Strava page stays empty */
   }
   heap_diag("after audio_alarm_init");
 

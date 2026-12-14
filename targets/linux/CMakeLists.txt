@@ -73,6 +73,7 @@ set(SHARED_UI_SOURCES
   ${ESP_MAIN}/app_ui.c
   ${ESP_MAIN}/app_ui_alarm.c
   ${ESP_MAIN}/app_ui_device.c
+  ${ESP_MAIN}/app_ui_strava.c
   ${ESP_MAIN}/audio_alarm.c
   ${ESP_MAIN}/device_config.c
   ${ESP_MAIN}/forecast_representative.c
@@ -85,6 +86,8 @@ set(SHARED_UI_SOURCES
   ${ESP_MAIN}/radio_web.c
   ${ESP_MAIN}/settings_web.c
   ${ESP_MAIN}/storm_conditions.c
+  ${ESP_MAIN}/strava_service.c
+  ${ESP_MAIN}/strava_web.c
   ${ESP_MAIN}/weather_client.c
   ${ESP_MAIN}/weather_icon_names.c
 )

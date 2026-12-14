@@ -274,7 +274,7 @@
       top: 0;
       z-index: 5;
       display: grid;
-      grid-template-columns: repeat(3, minmax(0, 1fr));
+      grid-template-columns: repeat(4, minmax(0, 1fr));
       gap: 4px;
       padding: 4px;
       border-radius: 999px;
@@ -441,6 +441,42 @@
       accent-color: rgb(107, 155, 255);
     }
 
+    .strava-steps {
+      margin: 0 0 16px;
+      padding-left: 20px;
+      color: rgba(230, 239, 250, 0.8);
+      line-height: 1.5;
+    }
+
+    .strava-steps code {
+      padding: 1px 6px;
+      border-radius: 6px;
+      background: rgba(255, 255, 255, 0.08);
+      user-select: all;
+    }
+
+    .strava-connected {
+      color: #fc6a2a;
+      font-weight: 600;
+    }
+
+    .strava-panel a {
+      color: #fc6a2a;
+    }
+
+    .strava-panel details {
+      margin: 16px 0 24px;
+    }
+
+    .strava-panel details .field-hint {
+      margin-top: 10px;
+    }
+
+    .strava-panel summary {
+      cursor: pointer;
+      color: rgba(230, 239, 250, 0.8);
+    }
+
     .card-footer {
       display: flex;
       flex-wrap: wrap;
@@ -484,6 +520,7 @@
       <button type="button" role="tab" id="tab-messages" aria-controls="panel-messages" data-tab="messages">Messages</button>
       <button type="button" role="tab" id="tab-settings" aria-controls="panel-settings" data-tab="settings">Settings</button>
       <button type="button" role="tab" id="tab-radio" aria-controls="panel-radio" data-tab="radio">Radio</button>
+      <button type="button" role="tab" id="tab-strava" aria-controls="panel-strava" data-tab="strava">Strava</button>
     </nav>
 
     <div class="tab-panel" role="tabpanel" id="panel-messages" aria-labelledby="tab-messages" data-panel="messages">
@@ -709,6 +746,71 @@
           <input id="radio-add-url" type="url" maxlength="199" placeholder="http://example.com/stream.mp3" />
         </label>
         <button id="radio-add" class="secondary-button">Add to list</button>
+      </section>
+    </div>
+
+    <div class="tab-panel" role="tabpanel" id="panel-strava" aria-labelledby="tab-strava" data-panel="strava" hidden>
+      <section class="card strava-panel" id="strava-panel">
+        <h2>Strava</h2>
+        <p class="field-hint">Swipe up on the clock face to see your year total, your goal and your latest activity. Swipe down to go back.</p>
+
+        <h3>1. Your Strava API app</h3>
+        <ol class="strava-steps">
+          <li>Open <a href="https://www.strava.com/settings/api" target="_blank" rel="noopener">strava.com/settings/api</a> and create an app (any name and website).</li>
+          <li>Set <b>Authorization Callback Domain</b> to <code id="strava-domain">&ndash;</code></li>
+          <li>Copy the Client ID and Client Secret into the fields below.</li>
+        </ol>
+        <label class="field">
+          <span>Client ID</span>
+          <input id="strava-client-id" type="text" inputmode="numeric" maxlength="15" autocomplete="off" />
+        </label>
+        <label class="field">
+          <span>Client Secret</span>
+          <input id="strava-client-secret" type="password" maxlength="63" autocomplete="off" spellcheck="false" />
+        </label>
+
+        <h3>2. On the clock</h3>
+        <div class="setting-row">
+          <span>Sport</span>
+          <div class="segmented" data-strava="sport">
+            <button type="button" data-value="run">Running</button>
+            <button type="button" data-value="ride">Cycling</button>
+            <button type="button" data-value="swim">Swimming</button>
+          </div>
+        </div>
+        <label class="field">
+          <span>Yearly goal (<span id="strava-unit">km</span>, 0 = no goal)</span>
+          <input id="strava-goal" type="number" min="0" max="100000" step="1" />
+        </label>
+        <div class="card-footer">
+          <button id="strava-save" class="primary-button" disabled>Save</button>
+        </div>
+
+        <h3>3. Connect</h3>
+        <div class="setting-row">
+          <span>Status</span>
+          <div class="readonly-value" id="strava-state">&ndash;</div>
+        </div>
+        <div class="card-footer">
+          <button id="strava-connect" class="primary-button">Connect with Strava</button>
+          <button id="strava-refresh" class="secondary-button">Update now</button>
+          <button id="strava-disconnect" class="secondary-button">Disconnect</button>
+        </div>
+        <div id="strava-status" class="compose-status" aria-live="polite"></div>
+
+        <details>
+          <summary>Strava doesn't accept this callback domain?</summary>
+          <p class="field-hint">Use <code>localhost</code> as the callback domain instead. After you click Authorize, the browser shows an error page: that is expected. Copy the full address from the address bar and paste it here.</p>
+          <div class="card-footer">
+            <button id="strava-connect-localhost" class="secondary-button">Connect via localhost</button>
+          </div>
+          <label class="field">
+            <span>Address after authorizing</span>
+            <input id="strava-paste" type="url" autocomplete="off" spellcheck="false" placeholder="http://localhost/exchange_token?state=&amp;code=..." />
+          </label>
+          <button id="strava-finish" class="secondary-button">Finish connecting</button>
+        </details>
+        <p class="field-hint">Strava only counts activities visible to Everyone in the year totals. The clock updates every 30 minutes.</p>
       </section>
     </div>
   </main>
@@ -1172,7 +1274,7 @@
     /* --- Tabs ------------------------------------------------------------ */
     /* The tab lives in the URL hash (#settings, #radio), so a bookmark or a
        reload opens the same tab. Each tab only polls the clock while visible. */
-    var TABS = ['messages', 'settings', 'radio'];
+    var TABS = ['messages', 'settings', 'radio', 'strava'];
     var activeTab = 'messages';
     var onTabShown = {};
 
@@ -1508,6 +1610,139 @@
       document.getElementById('alarm-save').addEventListener('click', saveAlarm);
     }
 
+
+    /* --- Strava ---------------------------------------------------------- */
+    var strava = { saved: null };
+
+    function stravaGroup() {
+      return document.querySelector('.segmented[data-strava="sport"]');
+    }
+
+    function stravaForm() {
+      return {
+        clientId: document.getElementById('strava-client-id').value.trim(),
+        clientSecret: document.getElementById('strava-client-secret').value.trim(),
+        goal: parseInt(document.getElementById('strava-goal').value || '0', 10),
+        sport: segmentedValue(stravaGroup())
+      };
+    }
+
+    function stravaChanges() {
+      if (!strava.saved) return {};
+      var form = stravaForm();
+      var changes = {};
+      if (form.clientId !== strava.saved.clientId) changes.clientId = form.clientId;
+      if (form.clientSecret) changes.clientSecret = form.clientSecret;
+      if (!Number.isNaN(form.goal) && form.goal !== strava.saved.goal) changes.goal = form.goal;
+      if (form.sport && form.sport !== strava.saved.sport) changes.sport = form.sport;
+      return changes;
+    }
+
+    function refreshStravaForm() {
+      document.getElementById('strava-save').disabled = !Object.keys(stravaChanges()).length;
+    }
+
+    function renderStrava(data, fillForm) {
+      strava.saved = data;
+      if (fillForm) {
+        document.getElementById('strava-client-id').value = data.clientId;
+        document.getElementById('strava-client-secret').value = '';
+        document.getElementById('strava-goal').value = data.goal;
+        setSegmentedValue(stravaGroup(), data.sport);
+      }
+      document.getElementById('strava-client-secret').placeholder = data.hasSecret ? 'Saved (type to replace)' : '';
+      document.getElementById('strava-unit').textContent = data.unit;
+
+      var state = document.getElementById('strava-state');
+      if (data.connected) {
+        state.textContent = 'Connected' + (data.athlete ? ' as ' + data.athlete : '');
+        state.className = 'readonly-value strava-connected';
+      } else {
+        state.textContent = 'Not connected';
+        state.className = 'readonly-value';
+      }
+      var ready = !!(data.clientId && data.hasSecret);
+      document.getElementById('strava-connect').disabled = !ready;
+      document.getElementById('strava-connect-localhost').disabled = !ready;
+      document.getElementById('strava-finish').disabled = !ready;
+      document.getElementById('strava-refresh').disabled = !data.connected;
+      document.getElementById('strava-disconnect').disabled = !data.connected;
+
+      var info = '';
+      if (data.lastError) {
+        info = data.lastError;
+      } else if (data.fetching) {
+        info = 'Fetching from Strava...';
+      } else if (data.updatedAt) {
+        info = 'Last update ' + new Date(data.updatedAt * 1000).toLocaleString() +
+          (data.ytdMeters !== undefined ? ' \u2013 ' + data.ytdCount + ' activities this year' : '');
+      } else if (data.connected) {
+        info = 'Waiting for the first update...';
+      }
+      setStatus('strava-status', info, !!data.lastError);
+      refreshStravaForm();
+    }
+
+    async function loadStrava(fillForm) {
+      try {
+        renderStrava(await apiRequest('/api/strava'), fillForm);
+      } catch (error) {
+        setStatus('strava-status', error.message || 'Could not load the Strava settings', true);
+      }
+    }
+
+    function stravaAuthorizeUrl(redirectUri) {
+      return 'https://www.strava.com/oauth/authorize' +
+        '?client_id=' + encodeURIComponent(strava.saved.clientId) +
+        '&response_type=code' +
+        '&redirect_uri=' + encodeURIComponent(redirectUri) +
+        '&approval_prompt=auto' +
+        '&scope=' + encodeURIComponent('read,activity:read_all');
+    }
+
+    async function stravaPost(path, body, doneText) {
+      try {
+        var data = await apiRequest(path, body);
+        renderStrava(data, true);
+        if (doneText) setStatus('strava-status', doneText);
+        return true;
+      } catch (error) {
+        setStatus('strava-status', error.message || 'Failed', true);
+        return false;
+      }
+    }
+
+    function setupStravaPanel() {
+      document.getElementById('strava-domain').textContent = location.hostname || 'the address of this page';
+      setupSegmented(stravaGroup(), refreshStravaForm);
+      ['strava-client-id', 'strava-client-secret', 'strava-goal'].forEach(function (id) {
+        document.getElementById(id).addEventListener('input', refreshStravaForm);
+      });
+      document.getElementById('strava-save').addEventListener('click', function () {
+        stravaPost('/api/strava', stravaChanges(), 'Saved.');
+      });
+      document.getElementById('strava-connect').addEventListener('click', function () {
+        if (Object.keys(stravaChanges()).length) {
+          setStatus('strava-status', 'Save your changes first.', true);
+          return;
+        }
+        location.href = stravaAuthorizeUrl(location.origin + '/strava/callback');
+      });
+      document.getElementById('strava-connect-localhost').addEventListener('click', function () {
+        window.open(stravaAuthorizeUrl('http://localhost/exchange_token'), '_blank', 'noopener');
+      });
+      document.getElementById('strava-finish').addEventListener('click', async function () {
+        var input = document.getElementById('strava-paste');
+        if (await stravaPost('/api/strava/connect', { url: input.value.trim() }, 'Connected.')) input.value = '';
+      });
+      document.getElementById('strava-refresh').addEventListener('click', function () {
+        stravaPost('/api/strava', { refresh: true }, 'Updating...');
+      });
+      document.getElementById('strava-disconnect').addEventListener('click', function () {
+        if (confirm('Disconnect the clock from Strava?')) stravaPost('/api/strava/disconnect', {}, 'Disconnected.');
+      });
+    }
+
     /* --- Start ----------------------------------------------------------- */
     async function initializePage() {
       setupTabs();
@@ -1515,6 +1750,7 @@
       setupSettingsPanel();
       setupAlarmPanel();
       setupRadioPanel();
+      setupStravaPanel();
 
       onTabShown.messages = function () { loadTargets(); loadActiveMessages(); };
       onTabShown.settings = function () {
@@ -1522,6 +1758,7 @@
         loadAlarm();
       };
       onTabShown.radio = function () { loadRadioStations(false); };
+      onTabShown.strava = function () { loadStrava(!Object.keys(stravaChanges()).length); };
 
       // Settings also give the page its title (the room name).
       await loadSettings();
@@ -1534,6 +1771,7 @@
       everyWhileVisible('messages', loadActiveMessages, 5000);
       everyWhileVisible('settings', loadAlarm, 10000);
       everyWhileVisible('radio', function () { loadRadioStations(false); }, 5000);
+      everyWhileVisible('strava', function () { if (!Object.keys(stravaChanges()).length) loadStrava(false); }, 10000);
     }
 
     initializePage();

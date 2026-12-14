@@ -119,7 +119,7 @@ Top to bottom:
   - swipe left -> first view of the weather row (see below)
   - swipe right -> `message`
   - swipe down -> Settings; anywhere on the face, home only
-  - swipe up -> unused (reserved for a future view)
+  - swipe up -> `strava`
 - Weather row, left of home: `forecast` then `conditions`. While a storm
   alert is active the order is `conditions` then `forecast`. The order is
   fixed when leaving home, so an alert starting or clearing mid-visit only
@@ -128,6 +128,8 @@ Top to bottom:
   - swipe right -> previous view in the row, or home from the first
 - From `message`:
   - swipe left -> home
+- From `strava`:
+  - swipe down -> home
 - From Settings or its Wi-Fi page:
   - swipe up -> home
 - Swipes that start on a scrolling or interactive area (WiFi network list,

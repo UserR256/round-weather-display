@@ -32,6 +32,8 @@
 
 #include "platform.h"
 #include "weather_service.h"
+#include "strava_service.h"
+#include "strava_web.h"
 
 static const char *TAG = "main";
 
@@ -288,9 +290,14 @@ int main(int argc, char **argv)
   lv_indev_set_type(s_indev, LV_INDEV_TYPE_POINTER);
   lv_indev_set_read_cb(s_indev, pointer_read_cb);
 
+  strava_service_init();
+  if (s_demo) {
+    strava_service_use_demo_data();
+  }
   if (!s_demo) {
     connectivity_linux_apply_wifi(&s_config);
     weather_service_start(&s_config);
+    strava_service_start();
   }
 
   /* Web page (Messages / Settings / Radio tabs) and messaging between clocks,
@@ -301,6 +308,9 @@ int main(int argc, char **argv)
     }
     if (settings_web_register(message_service_http_server(), &s_config) != ESP_OK) {
       ESP_LOGW(TAG, "Settings web API could not be registered");
+    }
+    if (strava_web_register(message_service_http_server(), &s_config) != ESP_OK) {
+      ESP_LOGW(TAG, "Strava web API could not be registered");
     }
   } else {
     ESP_LOGW(TAG, "Web page and messaging could not be started");

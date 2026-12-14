@@ -2009,12 +2009,14 @@ static esp_err_t start_http_server(void)
    * esp_http_client's own internal stack use on top of that reliably
    * overflows the default -- confirmed on-device via an overnight capture
    * that caught three separate "Stack protection fault" panics, all in
-   * task "httpd". */
-  config.stack_size = 12288;
+   * task "httpd". strava_web.c also makes an HTTPS request (TLS handshake)
+   * from this task when Strava redirects back to the clock, hence the extra. */
+  config.stack_size = 20480;
   config.server_port = MESSAGE_SERVICE_PORT;
   config.uri_match_fn = httpd_uri_match_wildcard;
-  /* Default is 8 and the message API alone uses all 8; radio_web.c and
-   * settings_web.c add their own handlers on this same server (16 in use). */
+  /* Default is 8 and the message API alone uses all 8; radio_web.c,
+   * settings_web.c and strava_web.c add their own handlers on this same
+   * server (21 in use). */
   config.max_uri_handlers = 24;
 
   esp_err_t err = httpd_start(&s_http_server, &config);
